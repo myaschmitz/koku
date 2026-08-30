@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { createClient } from "@/lib/supabase/client";
+import { getDb } from "@/lib/db";
 
 const FONT_FAMILIES: Record<string, string> = {
   sans: "var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif",
@@ -13,7 +13,6 @@ export function FontSettings() {
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
-    const supabase = createClient();
 
     const apply = (fontSize: number, fontFamily: string) => {
       const root = document.documentElement;
@@ -25,20 +24,8 @@ export function FontSettings() {
     };
 
     const load = async () => {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (!user) return;
-
-      const { data } = await supabase
-        .from("user_settings")
-        .select("font_size, font_family")
-        .eq("user_id", user.id)
-        .single();
-
-      if (data) {
-        apply(data.font_size ?? 16, data.font_family ?? "sans");
-      }
+      const settings = await getDb().settings.get();
+      apply(settings.font_size, settings.font_family);
       setLoaded(true);
     };
 

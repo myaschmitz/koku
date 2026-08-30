@@ -2,10 +2,10 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { createClient } from "@/lib/supabase/client";
 import { X } from "lucide-react";
 import { toast } from "sonner";
 import { duplicateCardImages } from "@/lib/duplicate-utils";
+import { getDb } from "@/lib/db";
 import type { Deck } from "@/lib/types";
 
 interface DuplicateDeckModalProps {
@@ -22,7 +22,7 @@ export function DuplicateDeckModal({
   onDuplicated,
 }: DuplicateDeckModalProps) {
   const router = useRouter();
-  const supabase = createClient();
+  const db = getDb();
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [duplicating, setDuplicating] = useState(false);
@@ -78,67 +78,48 @@ export function DuplicateDeckModal({
     setDuplicating(true);
 
     try {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (!user) {
-        toast.error("Not authenticated");
-        return;
-      }
-
       // Create the new deck
-      const { data: newDeck, error: deckError } = await supabase
-        .from("decks")
-        .insert({
-          user_id: user.id,
+      let newDeck: Deck;
+      try {
+        newDeck = await db.decks.create({
           name: name.trim(),
           description: description.trim() || null,
-        })
-        .select("id")
-        .single();
-
-      if (deckError || !newDeck) {
-        toast.error("Failed to create deck");
+        });
+      } catch (err) {
+        toast.error(
+          err instanceof Error && err.message === "Not authenticated"
+            ? "Not authenticated"
+            : "Failed to create deck",
+        );
         return;
       }
 
       // Fetch all cards from the source deck
-      const { data: sourceCards } = await supabase
-        .from("cards")
-        .select("*")
-        .eq("deck_id", deck.id);
+      const sourceCards = await db.cards.listByDeck(deck.id);
 
-      if (sourceCards && sourceCards.length > 0) {
-        // Duplicate cards in batches of 100
-        const BATCH_SIZE = 100;
-        for (let i = 0; i < sourceCards.length; i += BATCH_SIZE) {
-          const batch = sourceCards.slice(i, i + BATCH_SIZE);
+      if (sourceCards.length > 0) {
+        const newCards = await Promise.all(
+          sourceCards.map(async (card) => {
+            const newCardId = crypto.randomUUID();
 
-          const newCards = await Promise.all(
-            batch.map(async (card) => {
-              const newCardId = crypto.randomUUID();
-              const newStoragePath = `${user.id}/${newCardId}`;
+            const updatedContent = await duplicateCardImages(
+              db.blobs,
+              card.content,
+              newCardId,
+            );
 
-              const updatedContent = await duplicateCardImages(
-                supabase,
-                card.content,
-                newStoragePath,
-              );
+            return {
+              id: newCardId,
+              deck_id: newDeck.id,
+              content: updatedContent,
+            };
+          }),
+        );
 
-              return {
-                id: newCardId,
-                deck_id: newDeck.id,
-                user_id: user.id,
-                content: updatedContent,
-              };
-            }),
-          );
-
-          await supabase.from("cards").insert(newCards);
-        }
+        await db.cards.createMany(newCards);
       }
 
-      const cardCount = sourceCards?.length ?? 0;
+      const cardCount = sourceCards.length;
       toast.success(
         `Deck duplicated with ${cardCount} ${cardCount === 1 ? "card" : "cards"}`,
       );

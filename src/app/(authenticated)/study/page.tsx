@@ -1,6 +1,6 @@
 "use client";
 
-import { createClient } from "@/lib/supabase/client";
+import { getDb } from "@/lib/db";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Palmtree } from "lucide-react";
@@ -8,58 +8,24 @@ import { StudySession } from "@/components/study-session";
 import type { Card, UserSettings } from "@/lib/types";
 
 export default function StudyAllPage() {
-  const supabase = createClient();
   const [cards, setCards] = useState<Card[]>([]);
   const [settings, setSettings] = useState<UserSettings | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const fetch = async () => {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (!user) return;
+      const db = getDb();
+      const [cardsData, settingsData] = await Promise.all([
+        db.cards.listDue(),
+        db.settings.get(),
+      ]);
 
-      const now = new Date().toISOString();
-      const { data: cardsData } = await supabase
-        .from("cards")
-        .select("*")
-        .eq("user_id", user.id)
-        .eq("suspended", false)
-        .lte("due", now)
-        .order("state", { ascending: true })
-        .order("due", { ascending: true });
-
-      const { data: settingsData } = await supabase
-        .from("user_settings")
-        .select("*")
-        .eq("user_id", user.id)
-        .single();
-
-      setCards(cardsData ?? []);
-      setSettings(
-        settingsData ?? {
-          user_id: user.id,
-          again_interval_hours: 24,
-          hard_interval_hours: 48,
-          good_interval_hours: 120,
-          easy_interval_hours: 192,
-          max_new_cards_per_day: 20,
-          theme: "system",
-          accent_color: "#3b82f6",
-          font_size: 16,
-          font_family: "sans",
-          default_template: "flashcard",
-          vacation_mode: false,
-          vacation_started_at: null,
-          created_at: "",
-          updated_at: "",
-        }
-      );
+      setCards(cardsData);
+      setSettings(settingsData);
       setLoading(false);
     };
     fetch();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+     
   }, []);
 
   if (loading) {

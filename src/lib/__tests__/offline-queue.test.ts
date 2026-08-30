@@ -2,32 +2,26 @@
 import "fake-indexeddb/auto";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
-// Shared, hoisted mock state for the fake Supabase client.
+// Shared, hoisted mock state for the fake repository.
 const mockState = vi.hoisted(() => ({
-  calls: [] as { table: string; method: string; args: unknown[] }[],
-  result: { error: null } as { error: unknown },
+  calls: [] as { method: string; args: unknown[] }[],
+  error: null as unknown,
 }));
 
-vi.mock("@/lib/supabase/client", () => {
-  const makeBuilder = (table: string) => {
-    const builder: Record<string, unknown> = {
-      // Thenable so `await builder` (at whatever point the chain terminates)
-      // resolves to the configurable result.
-      then(resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) {
-        return Promise.resolve(mockState.result).then(resolve, reject);
-      },
-    };
-    for (const method of ["update", "insert", "delete", "eq", "lte"]) {
-      builder[method] = (...args: unknown[]) => {
-        mockState.calls.push({ table, method, args });
-        return builder;
-      };
-    }
-    return builder;
+vi.mock("@/lib/db", () => {
+  const record = (method: string) => (...args: unknown[]) => {
+    mockState.calls.push({ method, args });
+    return mockState.error ? Promise.reject(mockState.error) : Promise.resolve();
   };
 
   return {
-    createClient: () => ({ from: (table: string) => makeBuilder(table) }),
+    getDb: () => ({
+      cards: { update: record("cards.update") },
+      reviewLogs: {
+        create: record("reviewLogs.create"),
+        remove: record("reviewLogs.remove"),
+      },
+    }),
   };
 });
 
@@ -55,7 +49,7 @@ function setOnline(value: boolean) {
 beforeEach(async () => {
   await deleteDB();
   mockState.calls = [];
-  mockState.result = { error: null };
+  mockState.error = null;
   setOnline(true);
 });
 
@@ -85,13 +79,13 @@ describe("dequeue", () => {
 });
 
 describe("flushQueue", () => {
-  it("replays operations in FIFO order with the correct Supabase calls", async () => {
+  it("replays operations in FIFO order with the correct repository calls", async () => {
     await enqueue({
       type: "update-card",
       cardId: "card-1",
       fields: { content: "new" },
     });
-    await enqueue({ type: "insert-review-log", row: { id: "rl-1", rating: 3 } });
+    await enqueue({ type: "insert-review-log", row: { card_id: "c-1", rating: 3, state: 0 } });
     await enqueue({ type: "delete-review-log", logId: "log-9" });
 
     const queued = await peekAll();
@@ -102,14 +96,21 @@ describe("flushQueue", () => {
     expect(synced).toBe(3);
     expect(await pendingCount()).toBe(0);
 
-    // FIFO order: update-card chain, then insert, then delete chain.
+    // FIFO order, with the stale-write guard applied to the card update only.
     expect(mockState.calls).toEqual([
-      { table: "cards", method: "update", args: [{ content: "new" }] },
-      { table: "cards", method: "eq", args: ["id", "card-1"] },
-      { table: "cards", method: "lte", args: ["updated_at", updateCreatedAt] },
-      { table: "review_logs", method: "insert", args: [{ id: "rl-1", rating: 3 }] },
-      { table: "review_logs", method: "delete", args: [] },
-      { table: "review_logs", method: "eq", args: ["id", "log-9"] },
+      {
+        method: "cards.update",
+        args: [
+          "card-1",
+          { content: "new" },
+          { ifUnmodifiedSince: updateCreatedAt },
+        ],
+      },
+      {
+        method: "reviewLogs.create",
+        args: [{ card_id: "c-1", rating: 3, state: 0 }],
+      },
+      { method: "reviewLogs.remove", args: ["log-9"] },
     ]);
   });
 
@@ -125,7 +126,7 @@ describe("flushQueue", () => {
       cardId: "card-1",
       fields: { content: "x" },
     });
-    mockState.result = { error: { message: "RLS violation" } };
+    mockState.error = { message: "permission denied" };
     setOnline(true);
 
     const synced = await flushQueue();
@@ -141,7 +142,7 @@ describe("flushQueue", () => {
       fields: { content: "x" },
     });
     await enqueue({ type: "delete-review-log", logId: "log-2" });
-    mockState.result = { error: { message: "network down" } };
+    mockState.error = { message: "network down" };
     setOnline(false);
 
     const synced = await flushQueue();

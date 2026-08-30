@@ -1,6 +1,7 @@
 "use client";
 
 import { createClient } from "@/lib/supabase/client";
+import { getDb } from "@/lib/db";
 import { useEffect, useRef, useState } from "react";
 import { useTheme } from "next-themes";
 import { Sun, Moon, Monitor, Palmtree, Trash2 } from "lucide-react";
@@ -52,7 +53,8 @@ const HARD_OPTIONS = [
 ];
 
 export default function SettingsPage() {
-  const supabase = createClient();
+  const supabaseAuth = createClient();
+  const db = getDb();
   const { theme, setTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
   const [settings, setSettings] = useState<UserSettings | null>(null);
@@ -74,43 +76,32 @@ export default function SettingsPage() {
     const fetchSettings = async () => {
       const {
         data: { user },
-      } = await supabase.auth.getUser();
+      } = await supabaseAuth.auth.getUser();
       if (!user) return;
 
       setEmail(user.email ?? "");
 
-      const { data } = await supabase
-        .from("user_settings")
-        .select("*")
-        .eq("user_id", user.id)
-        .single();
-
-      if (data) {
-        // Snapshot initial values BEFORE setSettings so the auto-save effect
-        // sees the ref and skips the first render (avoids spurious "Settings saved" toast).
-        lastSavedValues.current = JSON.stringify([
-          data.again_interval_hours,
-          data.hard_interval_hours,
-          data.max_new_cards_per_day,
-          data.wrap_up_count,
-          data.font_size,
-          data.font_family,
-          data.default_template,
-          data.accent_color,
-        ]);
-        setSettings(data);
-        if (data.theme && data.theme !== "system") {
-          setTheme(data.theme);
-        }
+      const data = await db.settings.get();
+      // Snapshot initial values BEFORE setSettings so the auto-save effect
+      // sees the ref and skips the first render (avoids spurious "Settings saved" toast).
+      lastSavedValues.current = JSON.stringify([
+        data.again_interval_hours,
+        data.hard_interval_hours,
+        data.max_new_cards_per_day,
+        data.wrap_up_count,
+        data.font_size,
+        data.font_family,
+        data.default_template,
+        data.accent_color,
+      ]);
+      setSettings(data);
+      if (data.theme && data.theme !== "system") {
+        setTheme(data.theme);
       }
 
       // Fetch user templates
-      const { data: templates } = await supabase
-        .from("card_templates")
-        .select("*")
-        .eq("user_id", user.id)
-        .order("created_at", { ascending: true });
-      if (templates) setUserTemplates(templates as CardTemplate[]);
+      const templates = await db.templates.list();
+      setUserTemplates(templates);
 
       setLoading(false);
     };
@@ -123,9 +114,8 @@ export default function SettingsPage() {
     updatedSettings: UserSettings,
     currentTheme: string,
   ) => {
-    const { error } = await supabase
-      .from("user_settings")
-      .update({
+    try {
+      await db.settings.update({
         again_interval_hours: updatedSettings.again_interval_hours,
         hard_interval_hours: updatedSettings.hard_interval_hours,
         max_new_cards_per_day: updatedSettings.max_new_cards_per_day,
@@ -135,14 +125,10 @@ export default function SettingsPage() {
         default_template: updatedSettings.default_template,
         accent_color: updatedSettings.accent_color,
         theme: currentTheme,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("user_id", updatedSettings.user_id);
-
-    if (error) {
-      toast.error("Failed to save settings");
-    } else {
+      });
       toast.success("Settings saved");
+    } catch {
+      toast.error("Failed to save settings");
     }
   };
 
@@ -225,73 +211,32 @@ export default function SettingsPage() {
 
     const enabling = !settings.vacation_mode;
 
-    if (enabling) {
-      // Turn on vacation mode — record start time
-      const now = new Date().toISOString();
-      await supabase
-        .from("user_settings")
-        .update({
+    try {
+      if (enabling) {
+        // Turn on vacation mode — record start time
+        const now = new Date().toISOString();
+        await db.settings.update({
           vacation_mode: true,
           vacation_started_at: now,
-          updated_at: now,
-        })
-        .eq("user_id", settings.user_id);
+        });
 
-      setSettings({
-        ...settings,
-        vacation_mode: true,
-        vacation_started_at: now,
-      });
-    } else {
-      // Turn off vacation mode — shift all non-suspended card due dates
-      // forward by the vacation duration. Prefer a single atomic server-side
-      // RPC; fall back to client-side per-card updates if the migration that
-      // adds end_vacation_mode() hasn't been applied yet.
-      const { error: rpcError } = await supabase.rpc("end_vacation_mode");
+        setSettings({
+          ...settings,
+          vacation_mode: true,
+          vacation_started_at: now,
+        });
+      } else {
+        await db.maintenance.endVacationMode();
 
-      if (rpcError) {
-        const vacationStart = new Date(settings.vacation_started_at!);
-        const vacationMs = Date.now() - vacationStart.getTime();
-
-        const { data: cards } = await supabase
-          .from("cards")
-          .select("id, due")
-          .eq("user_id", settings.user_id)
-          .eq("suspended", false);
-
-        if (cards && cards.length > 0) {
-          await Promise.all(
-            cards.map((card) =>
-              supabase
-                .from("cards")
-                .update({
-                  due: new Date(
-                    new Date(card.due).getTime() + vacationMs,
-                  ).toISOString(),
-                })
-                .eq("id", card.id),
-            ),
-          );
-        }
-
-        await supabase
-          .from("user_settings")
-          .update({
-            vacation_mode: false,
-            vacation_started_at: null,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("user_id", settings.user_id);
+        setSettings({
+          ...settings,
+          vacation_mode: false,
+          vacation_started_at: null,
+        });
       }
-
-      setSettings({
-        ...settings,
-        vacation_mode: false,
-        vacation_started_at: null,
-      });
+    } finally {
+      setTogglingVacation(false);
     }
-
-    setTogglingVacation(false);
   };
 
   if (loading) {
@@ -634,10 +579,7 @@ export default function SettingsPage() {
                   type="button"
                   onClick={async () => {
                     if (!confirm(`Delete template "${template.name}"?`)) return;
-                    await supabase
-                      .from("card_templates")
-                      .delete()
-                      .eq("id", template.id);
+                    await db.templates.remove(template.id);
                     setUserTemplates((prev) =>
                       prev.filter((t) => t.id !== template.id),
                     );
@@ -731,7 +673,7 @@ export default function SettingsPage() {
         <div className="flex gap-3">
           <button
             onClick={async () => {
-              await supabase.auth.signOut();
+              await supabaseAuth.auth.signOut();
               window.location.href = "/login";
             }}
             className="rounded-lg border border-slate-300 dark:border-slate-600 px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
@@ -801,12 +743,10 @@ export default function SettingsPage() {
                   }
                   setDeleting(true);
                   setDeleteError("");
-                  const res = await fetch("/api/account/delete", {
-                    method: "POST",
-                  });
-                  if (res.ok) {
+                  try {
+                    await db.maintenance.deleteAllData();
                     window.location.href = "/login";
-                  } else {
+                  } catch {
                     setDeleteError(
                       "Failed to delete account. Please try again.",
                     );

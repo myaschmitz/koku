@@ -6,7 +6,7 @@ import { createHighlighterCoreSync } from "shiki/core";
 import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
 import type { PluggableList } from "unified";
 import type { Components } from "react-markdown";
-import { resolveImageUrl } from "@/lib/upload-image";
+import { resolveImageUrl } from "@/lib/image-url";
 
 import langPython from "shiki/dist/langs/python.mjs";
 import langJavascript from "shiki/dist/langs/javascript.mjs";

@@ -2,7 +2,6 @@
 
 import { useState, useRef } from "react";
 import { Upload, X, FileText, AlertCircle } from "lucide-react";
-import { createClient } from "@/lib/supabase/client";
 import { useModalA11y } from "@/hooks/use-modal-a11y";
 import {
   importApkg,
@@ -10,6 +9,7 @@ import {
   importJson,
   type ImportedCard,
 } from "@/lib/import-export";
+import { getDb } from "@/lib/db";
 import { toast } from "sonner";
 
 interface ImportModalProps {
@@ -28,7 +28,7 @@ export function ImportModal({
   targetDeckId,
   targetDeckName,
 }: ImportModalProps) {
-  const supabase = createClient();
+  const db = getDb();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -110,59 +110,51 @@ export function ImportModal({
     setError(null);
 
     try {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (!user) throw new Error("Not authenticated");
-
       let deckId = targetDeckId;
 
       if (!deckId) {
         // Create new deck
-        const { data: deck, error: deckError } = await supabase
-          .from("decks")
-          .insert({
-            user_id: user.id,
+        try {
+          const deck = await db.decks.create({
             name: preview.deckName,
             description: `Imported from ${preview.file.name}`,
-          })
-          .select("id")
-          .single();
-
-        if (deckError || !deck) throw new Error("Failed to create deck");
-        deckId = deck.id;
+          });
+          deckId = deck.id;
+        } catch (err) {
+          if (err instanceof Error && err.message === "Not authenticated") {
+            throw err;
+          }
+          throw new Error("Failed to create deck");
+        }
       }
 
-      // Insert cards in batches
       const now = new Date().toISOString();
-      const batchSize = 100;
-      let imported = 0;
+      const rows = preview.cards.map((card) => ({
+        deck_id: deckId,
+        content: `${card.front}\n\n---\n\n${card.back}`,
+        stability: 0,
+        difficulty: 0,
+        elapsed_days: 0,
+        scheduled_days: 0,
+        reps: 0,
+        lapses: 0,
+        state: 0,
+        suspended: false,
+        due: now,
+        last_review: null,
+      }));
 
-      for (let i = 0; i < preview.cards.length; i += batchSize) {
-        const batch = preview.cards.slice(i, i + batchSize);
-        const rows = batch.map((card) => ({
-          deck_id: deckId,
-          user_id: user.id,
-          content: `${card.front}\n\n---\n\n${card.back}`,
-          stability: 0,
-          difficulty: 0,
-          elapsed_days: 0,
-          scheduled_days: 0,
-          reps: 0,
-          lapses: 0,
-          state: 0,
-          suspended: false,
-          due: now,
-          last_review: null,
-        }));
-
-        const { error: insertError } = await supabase
-          .from("cards")
-          .insert(rows);
-
-        if (insertError) throw new Error(`Failed to import cards: ${insertError.message}`);
-        imported += batch.length;
+      try {
+        await db.cards.createMany(rows);
+      } catch (err) {
+        if (err instanceof Error && err.message === "Not authenticated") {
+          throw err;
+        }
+        const message = err instanceof Error ? err.message : "Unknown error";
+        throw new Error(`Failed to import cards: ${message}`);
       }
+
+      const imported = preview.cards.length;
 
       toast.success(
         `Imported ${imported} cards${targetDeckId ? ` into ${targetDeckName}` : ` as "${preview.deckName}"`}`,

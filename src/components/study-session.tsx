@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { createClient } from "@/lib/supabase/client";
+import { getDb } from "@/lib/db";
 import { scheduleCard, getSchedulingPreview, Rating } from "@/lib/srs";
 import { Markdown } from "@/components/markdown";
 import { splitCardContent } from "@/lib/card-utils";
@@ -27,7 +27,6 @@ interface SessionStats {
 }
 
 export function StudySession({ cards, settings }: StudySessionProps) {
-  const supabase = createClient();
   const { exec, isOnline, pending } = useOfflineSync();
   const [currentIndex, setCurrentIndex] = useState(0);
   const [showAnswer, setShowAnswer] = useState(false);
@@ -89,7 +88,7 @@ export function StudySession({ cards, settings }: StudySessionProps) {
     await exec({
       type: "update-card",
       cardId: card.id,
-      fields: { suspended: true, updated_at: new Date().toISOString() },
+      fields: { suspended: true },
     });
 
     setSuspendedIds((prev) => new Set(prev).add(card.id));
@@ -155,27 +154,20 @@ export function StudySession({ cards, settings }: StudySessionProps) {
           state: updatedCard.state,
           due: updatedCard.due.toISOString(),
           last_review: now,
-          updated_at: now,
         },
       });
 
       // Insert review log (queued if offline)
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (user) {
-        await exec({
-          type: "insert-review-log",
-          row: {
-            card_id: card.id,
-            user_id: user.id,
-            rating,
-            state: card.state,
-            elapsed_days: updatedCard.elapsed_days,
-            scheduled_days: updatedCard.scheduled_days,
-          },
-        });
-      }
+      await exec({
+        type: "insert-review-log",
+        row: {
+          card_id: card.id,
+          rating,
+          state: card.state,
+          elapsed_days: updatedCard.elapsed_days,
+          scheduled_days: updatedCard.scheduled_days,
+        },
+      });
 
       // Update stats
       setStats((prev) => {
@@ -202,7 +194,7 @@ export function StudySession({ cards, settings }: StudySessionProps) {
         setDone(true);
       }
     },
-    [card, currentIndex, cards.length, supabase, exec, settings, wrappingUp, wrapUpRemaining],
+    [card, currentIndex, cards.length, exec, settings, wrappingUp, wrapUpRemaining],
   );
 
   const handleUndo = useCallback(async () => {
@@ -222,7 +214,6 @@ export function StudySession({ cards, settings }: StudySessionProps) {
         state: undoSnapshot.original.state,
         due: undoSnapshot.original.due,
         last_review: undoSnapshot.original.last_review,
-        updated_at: undoSnapshot.original.updated_at,
       },
     });
 
@@ -231,23 +222,11 @@ export function StudySession({ cards, settings }: StudySessionProps) {
     // When offline the undo card-restore is still queued; the stale
     // review log will be harmless (duplicate) and can be cleaned up later.
     if (navigator.onLine) {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (user) {
-        const { data: logs } = await supabase
-          .from("review_logs")
-          .select("id")
-          .eq("card_id", cards[undoSnapshot.index].id)
-          .eq("user_id", user.id)
-          .order("created_at", { ascending: false })
-          .limit(1);
-        if (logs && logs.length > 0) {
-          await exec({
-            type: "delete-review-log",
-            logId: logs[0].id,
-          });
-        }
+      const latest = await getDb().reviewLogs.latestForCard(
+        cards[undoSnapshot.index].id,
+      );
+      if (latest) {
+        await exec({ type: "delete-review-log", logId: latest.id });
       }
     }
 
@@ -265,7 +244,7 @@ export function StudySession({ cards, settings }: StudySessionProps) {
     setShowAnswer(false);
     setDone(false);
     setUndoSnapshot(null);
-  }, [undoSnapshot, supabase, exec, cards]);
+  }, [undoSnapshot, exec, cards]);
 
   // Keyboard shortcuts
   useEffect(() => {

@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import { X, Download } from "lucide-react";
-import { createClient } from "@/lib/supabase/client";
 import { useModalA11y } from "@/hooks/use-modal-a11y";
 import JSZip from "jszip";
 import {
@@ -12,6 +11,7 @@ import {
   downloadFile,
   type ExportCard,
 } from "@/lib/import-export";
+import { getDb } from "@/lib/db";
 import type { Card, Deck } from "@/lib/types";
 import { toast } from "sonner";
 
@@ -44,7 +44,7 @@ const FORMAT_INFO: Record<
 };
 
 export function ExportAllModal({ open, onClose }: ExportAllModalProps) {
-  const supabase = createClient();
+  const db = getDb();
   const [format, setFormat] = useState<ExportFormat>("apkg");
   const [exporting, setExporting] = useState(false);
   const dialogRef = useModalA11y<HTMLDivElement>({ open, onEscape: onClose });
@@ -55,46 +55,45 @@ export function ExportAllModal({ open, onClose }: ExportAllModalProps) {
     setExporting(true);
 
     try {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (!user) throw new Error("Not authenticated");
-
       // Fetch all decks
-      const { data: decks, error: decksError } = await supabase
-        .from("decks")
-        .select("*")
-        .eq("user_id", user.id)
-        .order("name", { ascending: true });
-
-      if (decksError) throw new Error("Failed to fetch decks");
-      if (!decks || decks.length === 0) {
+      let decks: Deck[];
+      try {
+        decks = await db.decks.list("name");
+      } catch (err) {
+        if (err instanceof Error && err.message === "Not authenticated") {
+          throw err;
+        }
+        throw new Error("Failed to fetch decks");
+      }
+      if (decks.length === 0) {
         toast.error("No decks to export");
         setExporting(false);
         return;
       }
 
       // Fetch all cards
-      const { data: allCards, error: cardsError } = await supabase
-        .from("cards")
-        .select("*")
-        .eq("user_id", user.id)
-        .order("created_at", { ascending: true });
-
-      if (cardsError) throw new Error("Failed to fetch cards");
+      let allCards: Card[];
+      try {
+        allCards = await db.cards.listAll();
+      } catch (err) {
+        if (err instanceof Error && err.message === "Not authenticated") {
+          throw err;
+        }
+        throw new Error("Failed to fetch cards");
+      }
 
       const cardsByDeck = new Map<string, Card[]>();
-      for (const card of allCards ?? []) {
+      for (const card of allCards) {
         const list = cardsByDeck.get(card.deck_id) ?? [];
         list.push(card);
         cardsByDeck.set(card.deck_id, list);
       }
 
-      const totalCards = allCards?.length ?? 0;
+      const totalCards = allCards.length;
 
       if (format === "json") {
         // Single JSON file with all decks
-        const deckData = decks.map((deck: Deck) => ({
+        const deckData = decks.map((deck) => ({
           name: deck.name,
           description: deck.description,
           cards: (cardsByDeck.get(deck.id) ?? []).map((c: Card) => ({
@@ -120,7 +119,7 @@ export function ExportAllModal({ open, onClose }: ExportAllModalProps) {
         // ZIP archive with one file per deck
         const zip = new JSZip();
 
-        for (const deck of decks as Deck[]) {
+        for (const deck of decks) {
           const cards = cardsByDeck.get(deck.id) ?? [];
           if (cards.length === 0) continue;
 

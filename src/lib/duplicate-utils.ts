@@ -1,11 +1,11 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { BlobRepo } from "@/lib/db";
 
 /** Regex to find image references in markdown: ![alt](path) */
 const IMAGE_REGEX = /!\[([^\]]*)\]\(([^)]+)\)/g;
 
 /**
- * Extracts all image storage paths from markdown content.
- * Only returns paths that look like Supabase storage keys (not full URLs).
+ * Extracts image keys from markdown, skipping absolute URLs which are
+ * external and not ours to copy.
  */
 function extractImagePaths(content: string): string[] {
   const paths: string[] = [];
@@ -19,38 +19,13 @@ function extractImagePaths(content: string): string[] {
 }
 
 /**
- * Copies an image in Supabase storage from one path to another.
- * Returns the new path on success, or null on failure.
- */
-async function copyStorageFile(
-  supabase: SupabaseClient,
-  fromPath: string,
-  toPath: string,
-): Promise<string | null> {
-  const { error } = await supabase.storage
-    .from("card-images")
-    .copy(fromPath, toPath);
-
-  if (error) {
-    console.error(`Failed to copy image ${fromPath} -> ${toPath}:`, error);
-    return null;
-  }
-  return toPath;
-}
-
-/**
- * Duplicates all images referenced in card content to a new storage path,
- * and returns the updated content with new image references.
- *
- * @param supabase - Supabase client
- * @param content - The card's markdown content
- * @param newStoragePath - The new base path (e.g. "userId/newCardId")
- * @returns Updated content with image paths pointing to the copies
+ * Copies every image referenced by a card into a new scope and returns the
+ * content rewritten to point at the copies.
  */
 export async function duplicateCardImages(
-  supabase: SupabaseClient,
+  blobs: BlobRepo,
   content: string,
-  newStoragePath: string,
+  newScope: string,
 ): Promise<string> {
   const imagePaths = extractImagePaths(content);
   if (imagePaths.length === 0) return content;
@@ -65,12 +40,8 @@ export async function duplicateCardImages(
 
   await Promise.all(
     uniquePaths.map(async (oldPath) => {
-      const filename = oldPath.split("/").pop() ?? oldPath;
-      const newPath = `${newStoragePath}/${filename}`;
-      const result = await copyStorageFile(supabase, oldPath, newPath);
-      if (result) {
-        pathMap.set(oldPath, result);
-      }
+      const result = await blobs.copy(oldPath, newScope);
+      if (result) pathMap.set(oldPath, result);
     }),
   );
 

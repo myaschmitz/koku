@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { createClient } from "@/lib/supabase/client";
+import { getDb } from "@/lib/db";
 
 /**
  * Convert a hex color string to HSL components.
@@ -93,23 +93,9 @@ export function AccentSettings() {
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
-    const supabase = createClient();
-
     const load = async () => {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (!user) return;
-
-      const { data } = await supabase
-        .from("user_settings")
-        .select("accent_color")
-        .eq("user_id", user.id)
-        .single();
-
-      if (data?.accent_color) {
-        applyAccentColor(data.accent_color);
-      }
+      const { accent_color } = await getDb().settings.get();
+      if (accent_color) applyAccentColor(accent_color);
       setLoaded(true);
     };
 

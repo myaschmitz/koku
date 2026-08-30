@@ -1,6 +1,6 @@
 "use client";
 
-import { createClient } from "@/lib/supabase/client";
+import { getDb } from "@/lib/db";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -14,7 +14,6 @@ import { useViewMode } from "@/hooks/use-view-mode";
 
 export default function DecksPage() {
   const router = useRouter();
-  const supabase = createClient();
   const [decks, setDecks] = useState<DeckWithCounts[]>([]);
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
@@ -30,72 +29,7 @@ export default function DecksPage() {
   const [viewMode, setViewMode] = useViewMode<"grid" | "list">("decks", "grid");
 
   const fetchDecks = async () => {
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    if (!user) {
-      setLoading(false);
-      return;
-    }
-
-    const { data: rawDecks } = await supabase
-      .from("decks")
-      .select("*")
-      .order("created_at", { ascending: false });
-
-    if (!rawDecks) {
-      setLoading(false);
-      return;
-    }
-
-    // Fetch all of the user's cards once and aggregate counts client-side,
-    // instead of issuing 4 count queries per deck (N+1).
-    const { data: cardRows } = await supabase
-      .from("cards")
-      .select("deck_id, state, suspended, due")
-      .eq("user_id", user.id);
-
-    const now = Date.now();
-    const agg = new Map<
-      string,
-      { card: number; newC: number; learn: number; reviewDue: number }
-    >();
-
-    for (const c of cardRows ?? []) {
-      let a = agg.get(c.deck_id);
-      if (!a) {
-        a = { card: 0, newC: 0, learn: 0, reviewDue: 0 };
-        agg.set(c.deck_id, a);
-      }
-      a.card++;
-      if (c.suspended) continue;
-      const due = new Date(c.due).getTime() <= now;
-      if (c.state === 0) a.newC++;
-      else if ((c.state === 1 || c.state === 3) && due) a.learn++;
-      else if (c.state === 2 && due) a.reviewDue++;
-    }
-
-    const decksWithCounts: DeckWithCounts[] = rawDecks.map((deck) => {
-      const a = agg.get(deck.id) ?? {
-        card: 0,
-        newC: 0,
-        learn: 0,
-        reviewDue: 0,
-      };
-      return {
-        ...deck,
-        card_count: a.card,
-        due_count: a.newC + a.learn + a.reviewDue,
-        new_count: a.newC,
-        learn_count: a.learn,
-      };
-    });
-
-    // Sort: pinned first, then by created_at descending
-    decksWithCounts.sort((a, b) => {
-      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-      return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
-    });
+    const decksWithCounts = await getDb().decks.listWithCounts();
 
     setDecks(decksWithCounts);
     setTotalDue(decksWithCounts.reduce((sum, d) => sum + d.due_count, 0));
@@ -103,20 +37,14 @@ export default function DecksPage() {
   };
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchDecks();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newName.trim()) return;
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    if (!user) return;
-
-    await supabase.from("decks").insert({
-      user_id: user.id,
+    await getDb().decks.create({
       name: newName.trim(),
       description: newDesc.trim() || null,
     });
@@ -129,30 +57,23 @@ export default function DecksPage() {
 
   const handleDelete = async (id: string) => {
     if (!confirm("Delete this deck and all its cards?")) return;
-    await supabase.from("decks").delete().eq("id", id);
+    await getDb().decks.remove(id);
     fetchDecks();
   };
 
   const handleEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingId || !editName.trim()) return;
-    await supabase
-      .from("decks")
-      .update({
-        name: editName.trim(),
-        description: editDesc.trim() || null,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", editingId);
+    await getDb().decks.update(editingId, {
+      name: editName.trim(),
+      description: editDesc.trim() || null,
+    });
     setEditingId(null);
     fetchDecks();
   };
 
   const togglePin = async (id: string, currentlyPinned: boolean) => {
-    await supabase
-      .from("decks")
-      .update({ pinned: !currentlyPinned })
-      .eq("id", id);
+    await getDb().decks.update(id, { pinned: !currentlyPinned });
     fetchDecks();
   };
 
