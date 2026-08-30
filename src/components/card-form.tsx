@@ -2,8 +2,7 @@
 
 import { useState, useCallback, useEffect, useRef } from "react";
 import { MarkdownEditor } from "@/components/markdown-editor";
-import { createClient } from "@/lib/supabase/client";
-import { uploadImage } from "@/lib/upload-image";
+import { getDb } from "@/lib/db";
 import { getCardTitle } from "@/lib/card-utils";
 
 export interface CardFormData {
@@ -14,7 +13,6 @@ interface CardFormProps {
   initial?: Partial<CardFormData>;
   onSubmit: (data: CardFormData) => Promise<void>;
   submitLabel: string;
-  userId: string;
   cardId?: string;
   checkDuplicate?: (
     title: string,
@@ -26,7 +24,6 @@ export function CardForm({
   initial,
   onSubmit,
   submitLabel,
-  userId,
   cardId,
   checkDuplicate,
   onDirtyChange,
@@ -60,15 +57,13 @@ export function CardForm({
   }, [content, checkDuplicate]);
 
   const [tempId] = useState(() => crypto.randomUUID());
-  const storagePath = `${userId}/${cardId ?? tempId}`;
-
-  const supabase = createClient();
+  const scope = cardId ?? tempId;
 
   const handleImageUpload = useCallback(
     async (file: File) => {
-      return uploadImage(supabase, file, storagePath);
+      return getDb().blobs.put(file, scope);
     },
-    [supabase, storagePath],
+    [scope],
   );
 
   const handleSubmit = async (e: React.FormEvent) => {

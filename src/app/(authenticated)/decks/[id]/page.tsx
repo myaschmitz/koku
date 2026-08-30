@@ -1,9 +1,9 @@
 "use client";
 
-import { createClient } from "@/lib/supabase/client";
 import { useEffect, useState, useCallback, useRef } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
+import { getDb } from "@/lib/db";
 import {
   ArrowLeft,
   Pencil,
@@ -196,13 +196,12 @@ function CardMeta({ card }: { card: Card }) {
 export default function DeckDetailPage() {
   const params = useParams();
   const deckId = params.id as string;
-  const supabase = createClient();
+  const db = getDb();
   const [deck, setDeck] = useState<Deck | null>(null);
   const [cards, setCards] = useState<Card[]>([]);
   const [loading, setLoading] = useState(true);
   const [dueCount, setDueCount] = useState(0);
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [userId, setUserId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useViewMode<ViewMode>("deck-detail", "grid");
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [viewCardId, setViewCardId] = useState<string | null>(null);
@@ -271,23 +270,15 @@ export default function DeckDetailPage() {
   }, [showCreateModal, defaultTemplateId, handleTemplateSelect, selectionMode, showBulkMoveModal, showBulkDuplicateModal, exitSelectionMode]);
 
   const refreshCards = useCallback(async () => {
-    const { data: cardsData } = await supabase
-      .from("cards")
-      .select("*")
-      .eq("deck_id", deckId)
-      .order("created_at", { ascending: false });
+    const [cardsDataAsc, dueCards] = await Promise.all([
+      db.cards.listByDeck(deckId),
+      db.cards.listDue(deckId),
+    ]);
+    const cardsData = cardsDataAsc.reverse();
 
-    const now = new Date().toISOString();
-    const { count } = await supabase
-      .from("cards")
-      .select("*", { count: "exact", head: true })
-      .eq("deck_id", deckId)
-      .eq("suspended", false)
-      .lte("due", now);
-
-    setCards(cardsData ?? []);
-    setDueCount(count ?? 0);
-    if (cardsData && cardsData.length > 0 && !selectedCardId) {
+    setCards(cardsData);
+    setDueCount(dueCards.length);
+    if (cardsData.length > 0 && !selectedCardId) {
       setSelectedCardId(cardsData[0].id);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -295,36 +286,16 @@ export default function DeckDetailPage() {
 
   useEffect(() => {
     const init = async () => {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (user) {
-        setUserId(user.id);
+      const [templates, settings, deckData] = await Promise.all([
+        db.templates.list(),
+        db.settings.get(),
+        db.decks.get(deckId),
+      ]);
 
-        // Fetch user templates
-        const { data: templates } = await supabase
-          .from("card_templates")
-          .select("*")
-          .eq("user_id", user.id)
-          .order("created_at", { ascending: true });
-        if (templates) setUserTemplates(templates as CardTemplate[]);
-
-        // Fetch default template setting
-        const { data: settingsData } = await supabase
-          .from("user_settings")
-          .select("default_template")
-          .eq("user_id", user.id)
-          .single();
-        if (settingsData?.default_template) {
-          setDefaultTemplateId(settingsData.default_template);
-        }
+      setUserTemplates(templates as CardTemplate[]);
+      if (settings.default_template) {
+        setDefaultTemplateId(settings.default_template);
       }
-
-      const { data: deckData } = await supabase
-        .from("decks")
-        .select("*")
-        .eq("id", deckId)
-        .single();
 
       setDeck(deckData);
       await refreshCards();
@@ -336,7 +307,7 @@ export default function DeckDetailPage() {
 
   const handleDeleteCard = async (cardId: string) => {
     if (!confirm("Delete this card?")) return;
-    await supabase.from("cards").delete().eq("id", cardId);
+    await db.cards.remove(cardId);
     const remaining = cards.filter((c) => c.id !== cardId);
     setCards(remaining);
     if (selectedCardId === cardId) {
@@ -349,24 +320,14 @@ export default function DeckDetailPage() {
     currentSuspended: boolean,
   ) => {
     const newSuspended = !currentSuspended;
-    await supabase
-      .from("cards")
-      .update({ suspended: newSuspended, updated_at: new Date().toISOString() })
-      .eq("id", cardId);
+    await db.cards.update(cardId, { suspended: newSuspended });
     setCards((prev) =>
       prev.map((c) =>
         c.id === cardId ? { ...c, suspended: newSuspended } : c,
       ),
     );
     // Update due count since suspended cards are excluded
-    const now = new Date().toISOString();
-    const { count } = await supabase
-      .from("cards")
-      .select("*", { count: "exact", head: true })
-      .eq("deck_id", deckId)
-      .eq("suspended", false)
-      .lte("due", now);
-    setDueCount(count ?? 0);
+    await refreshDueCount();
   };
 
   const toggleCardSelection = (id: string) => {
@@ -382,14 +343,8 @@ export default function DeckDetailPage() {
   };
 
   const refreshDueCount = async () => {
-    const now = new Date().toISOString();
-    const { count } = await supabase
-      .from("cards")
-      .select("*", { count: "exact", head: true })
-      .eq("deck_id", deckId)
-      .eq("suspended", false)
-      .lte("due", now);
-    setDueCount(count ?? 0);
+    const dueCards = await db.cards.listDue(deckId);
+    setDueCount(dueCards.length);
   };
 
   const handleBulkDelete = async () => {
@@ -401,11 +356,9 @@ export default function DeckDetailPage() {
     )
       return;
     setBulkActionLoading(true);
-    const { error } = await supabase
-      .from("cards")
-      .delete()
-      .in("id", Array.from(selectedCardIds));
-    if (error) {
+    try {
+      await db.cards.removeMany(Array.from(selectedCardIds));
+    } catch {
       toast.error("Failed to delete cards");
       setBulkActionLoading(false);
       return;
@@ -422,14 +375,11 @@ export default function DeckDetailPage() {
     const allSuspended = selected.every((c) => c.suspended);
     const newSuspended = !allSuspended;
     setBulkActionLoading(true);
-    const { error } = await supabase
-      .from("cards")
-      .update({
+    try {
+      await db.cards.updateMany(Array.from(selectedCardIds), {
         suspended: newSuspended,
-        updated_at: new Date().toISOString(),
-      })
-      .in("id", Array.from(selectedCardIds));
-    if (error) {
+      });
+    } catch {
       toast.error("Failed to update cards");
       setBulkActionLoading(false);
       return;
@@ -451,14 +401,9 @@ export default function DeckDetailPage() {
   const handleBulkMove = async (targetDeckId: string) => {
     setBulkActionLoading(true);
     const ids = Array.from(selectedCardIds);
-    const { error } = await supabase
-      .from("cards")
-      .update({
-        deck_id: targetDeckId,
-        updated_at: new Date().toISOString(),
-      })
-      .in("id", ids);
-    if (error) {
+    try {
+      await db.cards.updateMany(ids, { deck_id: targetDeckId });
+    } catch {
       toast.error("Failed to move cards");
       setBulkActionLoading(false);
       return;
@@ -474,33 +419,25 @@ export default function DeckDetailPage() {
   };
 
   const handleBulkDuplicate = async (targetDeckId: string) => {
-    if (!userId) return;
     setBulkActionLoading(true);
     const selectedCards = cards.filter((c) => selectedCardIds.has(c.id));
-    const BATCH_SIZE = 100;
 
     try {
-      for (let i = 0; i < selectedCards.length; i += BATCH_SIZE) {
-        const batch = selectedCards.slice(i, i + BATCH_SIZE);
-        const newCards = await Promise.all(
-          batch.map(async (card) => {
-            const newCardId = crypto.randomUUID();
-            const newStoragePath = `${userId}/${newCardId}`;
-            const updatedContent = await duplicateCardImages(
-              supabase,
-              card.content,
-              newStoragePath,
-            );
-            return {
-              id: newCardId,
-              deck_id: targetDeckId,
-              user_id: userId,
-              content: updatedContent,
-            };
-          }),
-        );
-        await supabase.from("cards").insert(newCards);
-      }
+      const newCards = await Promise.all(
+        selectedCards.map(async (card) => {
+          const newCardId = crypto.randomUUID();
+          const updatedContent = await duplicateCardImages(
+            db.blobs,
+            card.content,
+            newCardId,
+          );
+          return {
+            deck_id: targetDeckId,
+            content: updatedContent,
+          };
+        }),
+      );
+      await db.cards.createMany(newCards);
 
       const count = selectedCards.length;
       toast.success(
@@ -952,18 +889,15 @@ export default function DeckDetailPage() {
         </>
       )}
 
-      {userId && (
-        <>
+      <>
           <CreateCardModal
             deckId={deckId}
-            userId={userId}
             open={showCreateModal}
             onClose={() => setShowCreateModal(false)}
             onCreated={refreshCards}
             initialContent={templateContent}
           />
           <CreateTemplateModal
-            userId={userId}
             open={showTemplateModal}
             onClose={() => setShowTemplateModal(false)}
             onCreated={(template) =>
@@ -971,7 +905,6 @@ export default function DeckDetailPage() {
             }
           />
         </>
-      )}
 
       <CardViewModal
         card={cards.find((c) => c.id === viewCardId) ?? null}
@@ -1092,14 +1025,12 @@ export default function DeckDetailPage() {
       )}
 
       {/* Bulk Move/Duplicate Modals */}
-      {userId && (
-        <>
+      <>
           <BulkCardActionModal
             open={showBulkMoveModal}
             onClose={() => setShowBulkMoveModal(false)}
             onConfirm={handleBulkMove}
             currentDeckId={deckId}
-            userId={userId}
             cardCount={selectedCardIds.size}
             action="move"
             loading={bulkActionLoading}
@@ -1109,24 +1040,19 @@ export default function DeckDetailPage() {
             onClose={() => setShowBulkDuplicateModal(false)}
             onConfirm={handleBulkDuplicate}
             currentDeckId={deckId}
-            userId={userId}
             cardCount={selectedCardIds.size}
             action="duplicate"
             loading={bulkActionLoading}
           />
         </>
-      )}
 
-      {userId && (
-        <DuplicateCardModal
-          card={duplicateCard}
-          currentDeckId={deckId}
-          userId={userId}
-          open={duplicateCard !== null}
-          onClose={() => setDuplicateCard(null)}
-          onDuplicated={refreshCards}
-        />
-      )}
+      <DuplicateCardModal
+        card={duplicateCard}
+        currentDeckId={deckId}
+        open={duplicateCard !== null}
+        onClose={() => setDuplicateCard(null)}
+        onDuplicated={refreshCards}
+      />
     </div>
   );
 }

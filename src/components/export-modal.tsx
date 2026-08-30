@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { X, Download } from "lucide-react";
-import { createClient } from "@/lib/supabase/client";
+import { getDb } from "@/lib/db";
 import { useModalA11y } from "@/hooks/use-modal-a11y";
 import {
   exportApkg,
@@ -44,7 +44,6 @@ const FORMAT_INFO: Record<
 };
 
 export function ExportModal({ open, onClose, deck }: ExportModalProps) {
-  const supabase = createClient();
   const [format, setFormat] = useState<ExportFormat>("apkg");
   const [exporting, setExporting] = useState(false);
   const dialogRef = useModalA11y<HTMLDivElement>({ open, onEscape: onClose });
@@ -55,15 +54,9 @@ export function ExportModal({ open, onClose, deck }: ExportModalProps) {
     setExporting(true);
 
     try {
-      // Fetch all cards for this deck
-      const { data: cards, error } = await supabase
-        .from("cards")
-        .select("*")
-        .eq("deck_id", deck.id)
-        .order("created_at", { ascending: true });
+      const cards = await getDb().cards.listByDeck(deck.id);
 
-      if (error) throw new Error("Failed to fetch cards");
-      if (!cards || cards.length === 0) {
+      if (cards.length === 0) {
         toast.error("No cards to export");
         setExporting(false);
         return;

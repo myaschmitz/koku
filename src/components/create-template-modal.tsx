@@ -1,27 +1,23 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { createClient } from "@/lib/supabase/client";
 import { X } from "lucide-react";
 import { MarkdownEditor } from "@/components/markdown-editor";
-import { uploadImage } from "@/lib/upload-image";
+import { getDb } from "@/lib/db";
 import { useModalA11y } from "@/hooks/use-modal-a11y";
 import type { CardTemplate } from "@/lib/types";
 
 interface CreateTemplateModalProps {
-  userId: string;
   open: boolean;
   onClose: () => void;
   onCreated: (template: CardTemplate) => void;
 }
 
 export function CreateTemplateModal({
-  userId,
   open,
   onClose,
   onCreated,
 }: CreateTemplateModalProps) {
-  const supabase = createClient();
   const [name, setName] = useState("");
   const [content, setContent] = useState("");
   const [saving, setSaving] = useState(false);
@@ -30,20 +26,19 @@ export function CreateTemplateModal({
   useEffect(() => {
     if (!open) {
       // Reset the form when the modal closes so it's blank on next open.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+       
       setName("");
       setContent("");
     }
   }, [open]);
 
   const [tempId] = useState(() => crypto.randomUUID());
-  const storagePath = `${userId}/${tempId}`;
 
   const handleImageUpload = useCallback(
     async (file: File) => {
-      return uploadImage(supabase, file, storagePath);
+      return getDb().blobs.put(file, tempId);
     },
-    [supabase, storagePath],
+    [tempId],
   );
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -51,22 +46,17 @@ export function CreateTemplateModal({
     if (!name.trim()) return;
     setSaving(true);
 
-    const { data, error } = await supabase
-      .from("card_templates")
-      .insert({
-        user_id: userId,
+    try {
+      const template = await getDb().templates.create({
         name: name.trim(),
-        content: content,
-        icon: "file",
-      })
-      .select()
-      .single();
-
-    setSaving(false);
-
-    if (!error && data) {
-      onCreated(data as CardTemplate);
+        content,
+      });
+      onCreated(template);
       onClose();
+    } catch {
+      // Surface nothing: the modal stays open so the user can retry.
+    } finally {
+      setSaving(false);
     }
   };
 

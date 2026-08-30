@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useCallback } from "react";
-import { createClient } from "@/lib/supabase/client";
+import { getDb } from "@/lib/db";
 import { CardForm, type CardFormData } from "@/components/card-form";
 import { X } from "lucide-react";
 import { toast } from "sonner";
@@ -9,7 +9,6 @@ import { useModalA11y } from "@/hooks/use-modal-a11y";
 
 interface CreateCardModalProps {
   deckId: string;
-  userId: string;
   open: boolean;
   onClose: () => void;
   onCreated: () => void;
@@ -18,13 +17,11 @@ interface CreateCardModalProps {
 
 export function CreateCardModal({
   deckId,
-  userId,
   open,
   onClose,
   onCreated,
   initialContent = "",
 }: CreateCardModalProps) {
-  const supabase = createClient();
   const [formKey, setFormKey] = useState(0);
   const [dirty, setDirty] = useState(false);
   const [showDiscard, setShowDiscard] = useState(false);
@@ -57,30 +54,13 @@ export function CreateCardModal({
   });
 
   const checkDuplicate = async (title: string) => {
-    const normalized = title.replace(/^\d+[\.\-\s]+\s*/, "").trim();
-    if (!normalized) return null;
-    const escaped = normalized.replace(/%/g, "\\%").replace(/_/g, "\\_");
-    const { data } = await supabase
-      .from("cards")
-      .select("id, content")
-      .eq("deck_id", deckId)
-      .ilike("content", `%${escaped}%`)
-      .limit(1)
-      .maybeSingle();
-    if (!data) return null;
-    const { getCardTitle } = await import("@/lib/card-utils");
-    return { id: data.id, title: getCardTitle(data.content) };
+    return getDb().cards.findDuplicate(deckId, title);
   };
 
   const handleSubmit = async (data: CardFormData) => {
-    const { error } = await supabase
-      .from("cards")
-      .insert({
-        deck_id: deckId,
-        user_id: userId,
-        content: data.content,
-      })
-    if (error) {
+    try {
+      await getDb().cards.create({ deck_id: deckId, content: data.content });
+    } catch {
       toast.error("Failed to create card");
       return;
     }
@@ -121,7 +101,6 @@ export function CreateCardModal({
             initial={initialContent ? { content: initialContent } : undefined}
             onSubmit={handleSubmit}
             submitLabel="Create Card"
-            userId={userId}
             checkDuplicate={checkDuplicate}
             onDirtyChange={setDirty}
           />

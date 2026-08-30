@@ -2,22 +2,13 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useState, useRef, useEffect } from "react";
-import { createClient } from "@/lib/supabase/client";
-import { Settings, Menu, X, LogOut } from "lucide-react";
+import { Settings, Menu, X } from "lucide-react";
 import { ThemeToggle } from "./theme-toggle";
 
 export function NavHeader() {
-  const router = useRouter();
-  const supabase = createClient();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
-
-  const handleSignOut = async () => {
-    await supabase.auth.signOut();
-    router.push("/login");
-  };
 
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
@@ -58,12 +49,6 @@ export function NavHeader() {
           >
             <Settings className="h-5 w-5" aria-hidden="true" />
           </Link>
-          <button
-            onClick={handleSignOut}
-            className="text-sm text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors"
-          >
-            Sign out
-          </button>
         </div>
 
         {/* Mobile: hamburger menu (<md) */}
@@ -91,16 +76,6 @@ export function NavHeader() {
                 <Settings className="h-4 w-4" />
                 Settings
               </Link>
-              <button
-                onClick={() => {
-                  setMenuOpen(false);
-                  handleSignOut();
-                }}
-                className="w-full flex items-center gap-2 px-3 py-2 text-sm text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
-              >
-                <LogOut className="h-4 w-4" aria-hidden="true" />
-                Sign out
-              </button>
             </nav>
           )}
         </div>

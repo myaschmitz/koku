@@ -2,15 +2,15 @@
 
 import { useState, useEffect, useCallback, useRef } from "react";
 import {
+  applyOp,
   enqueue,
   flushQueue,
   pendingCount,
   type OfflineOp,
 } from "@/lib/offline-queue";
-import { createClient } from "@/lib/supabase/client";
 
 /**
- * Provides offline-aware Supabase write helpers and sync status.
+ * Provides offline-aware write helpers and sync status.
  *
  * - `exec(op)` tries the write immediately; on network failure it queues
  *   the operation to IndexedDB and resolves (never throws for network errors).
@@ -80,8 +80,6 @@ export function useOfflineSync() {
 
   const exec = useCallback(
     async (op: OfflineOp): Promise<void> => {
-      const supabase = createClient();
-
       // If we already know we're offline, skip the network call entirely
       if (!navigator.onLine) {
         await enqueue(op);
@@ -90,28 +88,11 @@ export function useOfflineSync() {
       }
 
       try {
-        if (op.type === "update-card") {
-          const { error } = await supabase
-            .from("cards")
-            .update(op.fields)
-            .eq("id", op.cardId);
-          if (error) throw error;
-        } else if (op.type === "insert-review-log") {
-          const { error } = await supabase
-            .from("review_logs")
-            .insert(op.row);
-          if (error) throw error;
-        } else if (op.type === "delete-review-log") {
-          const { error } = await supabase
-            .from("review_logs")
-            .delete()
-            .eq("id", op.logId);
-          if (error) throw error;
-        }
+        await applyOp(op);
       } catch (err: unknown) {
-        // Network-like errors → queue for later
-        // Supabase client errors come as objects with `message`.
-        // Real fetch failures are TypeError with "Failed to fetch" / "NetworkError".
+        // Network-like errors → queue for later.
+        // Adapter errors surface as objects with `message`; real fetch
+        // failures are TypeError with "Failed to fetch" / "NetworkError".
         const msg =
           err instanceof Error
             ? err.message
@@ -127,7 +108,7 @@ export function useOfflineSync() {
           await enqueue(op);
           await refreshPending();
         } else {
-          // Non-network error (RLS, constraint) — rethrow so caller knows
+          // Non-network error (constraint, permission) — rethrow
           throw err;
         }
       }

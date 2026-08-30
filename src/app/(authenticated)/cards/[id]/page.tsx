@@ -1,6 +1,6 @@
 "use client";
 
-import { createClient } from "@/lib/supabase/client";
+import { getDb } from "@/lib/db";
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
@@ -14,32 +14,22 @@ const STATE_LABELS = ["New", "Learning", "Review", "Relearning"];
 export default function CardViewPage() {
   const params = useParams();
   const cardId = params.id as string;
-  const supabase = createClient();
   const [card, setCard] = useState<Card | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const fetch = async () => {
-      const { data } = await supabase
-        .from("cards")
-        .select("*")
-        .eq("id", cardId)
-        .single();
-
-      setCard(data as Card);
+      setCard(await getDb().cards.get(cardId));
       setLoading(false);
     };
     fetch();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+     
   }, [cardId]);
 
   const handleToggleSuspend = async () => {
     if (!card) return;
     const newSuspended = !card.suspended;
-    await supabase
-      .from("cards")
-      .update({ suspended: newSuspended, updated_at: new Date().toISOString() })
-      .eq("id", card.id);
+    await getDb().cards.update(card.id, { suspended: newSuspended });
     setCard({ ...card, suspended: newSuspended });
   };
 

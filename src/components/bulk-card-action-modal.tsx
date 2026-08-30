@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { createClient } from "@/lib/supabase/client";
+import { getDb } from "@/lib/db";
 import { X } from "lucide-react";
 import { useModalA11y } from "@/hooks/use-modal-a11y";
 import type { Deck } from "@/lib/types";
@@ -11,7 +11,6 @@ interface BulkCardActionModalProps {
   onClose: () => void;
   onConfirm: (targetDeckId: string) => void;
   currentDeckId: string;
-  userId: string;
   cardCount: number;
   action: "move" | "duplicate";
   loading?: boolean;
@@ -22,12 +21,10 @@ export function BulkCardActionModal({
   onClose,
   onConfirm,
   currentDeckId,
-  userId,
   cardCount,
   action,
   loading,
 }: BulkCardActionModalProps) {
-  const supabase = createClient();
   const [decks, setDecks] = useState<Deck[]>([]);
   const [targetDeckId, setTargetDeckId] = useState("");
   const dialogRef = useModalA11y<HTMLDivElement>({ open, onEscape: onClose });
@@ -35,24 +32,16 @@ export function BulkCardActionModal({
   useEffect(() => {
     if (!open) return;
     const fetchDecks = async () => {
-      const { data } = await supabase
-        .from("decks")
-        .select("*")
-        .eq("user_id", userId)
-        .order("name", { ascending: true });
-      if (data) {
-        setDecks(data);
-        const options =
-          action === "move"
-            ? data.filter((d) => d.id !== currentDeckId)
-            : data;
-        if (options.length > 0) {
-          setTargetDeckId(options[0].id);
-        }
+      const data = await getDb().decks.list("name");
+      setDecks(data);
+      const options =
+        action === "move" ? data.filter((d) => d.id !== currentDeckId) : data;
+      if (options.length > 0) {
+        setTargetDeckId(options[0].id);
       }
     };
     fetchDecks();
-  }, [open, userId, supabase, action, currentDeckId]);
+  }, [open, action, currentDeckId]);
 
   if (!open) return null;
 

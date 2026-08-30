@@ -1,18 +1,17 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { createClient } from "@/lib/supabase/client";
 import { CardForm, type CardFormData } from "@/components/card-form";
 import { X } from "lucide-react";
 import { toast } from "sonner";
 import { duplicateCardImages } from "@/lib/duplicate-utils";
+import { getDb } from "@/lib/db";
 import { useModalA11y } from "@/hooks/use-modal-a11y";
 import type { Card, Deck } from "@/lib/types";
 
 interface DuplicateCardModalProps {
   card: Card | null;
   currentDeckId: string;
-  userId: string;
   open: boolean;
   onClose: () => void;
   onDuplicated: () => void;
@@ -21,12 +20,10 @@ interface DuplicateCardModalProps {
 export function DuplicateCardModal({
   card,
   currentDeckId,
-  userId,
   open,
   onClose,
   onDuplicated,
 }: DuplicateCardModalProps) {
-  const supabase = createClient();
   const [formKey, setFormKey] = useState(0);
   const [dirty, setDirty] = useState(false);
   const [showDiscard, setShowDiscard] = useState(false);
@@ -47,15 +44,10 @@ export function DuplicateCardModal({
   useEffect(() => {
     if (!open) return;
     const fetchDecks = async () => {
-      const { data } = await supabase
-        .from("decks")
-        .select("*")
-        .eq("user_id", userId)
-        .order("name", { ascending: true });
-      if (data) setDecks(data);
+      setDecks(await getDb().decks.list("name"));
     };
     fetchDecks();
-  }, [open, userId, supabase]);
+  }, [open]);
 
   const tryClose = useCallback(() => {
     if (dirty) {
@@ -86,23 +78,21 @@ export function DuplicateCardModal({
 
   const handleSubmit = async (data: CardFormData) => {
     const newCardId = crypto.randomUUID();
-    const newStoragePath = `${userId}/${newCardId}`;
 
     // Duplicate images and update content paths
     const updatedContent = await duplicateCardImages(
-      supabase,
+      getDb().blobs,
       data.content,
-      newStoragePath,
+      newCardId,
     );
 
-    const { error } = await supabase.from("cards").insert({
-      id: newCardId,
-      deck_id: targetDeckId,
-      user_id: userId,
-      content: updatedContent,
-    });
-
-    if (error) {
+    try {
+      await getDb().cards.create({
+        id: newCardId,
+        deck_id: targetDeckId,
+        content: updatedContent,
+      });
+    } catch {
       toast.error("Failed to duplicate card");
       return;
     }
@@ -170,7 +160,6 @@ export function DuplicateCardModal({
             initial={{ content: card.content }}
             onSubmit={handleSubmit}
             submitLabel="Duplicate Card"
-            userId={userId}
             onDirtyChange={setDirty}
           />
         </div>

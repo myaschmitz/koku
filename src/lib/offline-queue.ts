@@ -1,9 +1,11 @@
 /**
  * Offline queue backed by IndexedDB.
  *
- * Queues Supabase write operations when the network is unavailable and
+ * Queues repository write operations when the network is unavailable and
  * replays them in order once the connection is restored.
  */
+
+import type { CardUpdate, ReviewLogInput, UpdateOptions } from "@/lib/db";
 
 const DB_NAME = "koku-offline";
 const DB_VERSION = 1;
@@ -15,11 +17,11 @@ export type OfflineOp =
   | {
       type: "update-card";
       cardId: string;
-      fields: Record<string, unknown>;
+      fields: CardUpdate;
     }
   | {
       type: "insert-review-log";
-      row: Record<string, unknown>;
+      row: ReviewLogInput;
     }
   | {
       type: "delete-review-log";
@@ -126,10 +128,25 @@ export async function pendingCount(): Promise<number> {
 
 // ── Sync engine ───────────────────────────────────────────────────────
 
-import { createClient } from "@/lib/supabase/client";
+import { getDb } from "@/lib/db";
+
+/** Applies a single operation against the repository. */
+export async function applyOp(
+  op: OfflineOp,
+  opts?: UpdateOptions,
+): Promise<void> {
+  const db = getDb();
+  if (op.type === "update-card") {
+    await db.cards.update(op.cardId, op.fields, opts);
+  } else if (op.type === "insert-review-log") {
+    await db.reviewLogs.create(op.row);
+  } else if (op.type === "delete-review-log") {
+    await db.reviewLogs.remove(op.logId);
+  }
+}
 
 /**
- * Replays every queued operation against Supabase in FIFO order.
+ * Replays every queued operation in FIFO order.
  * Returns the number of successfully synced operations.
  *
  * Card updates use a conflict guard: the update is only applied if the
@@ -139,41 +156,20 @@ import { createClient } from "@/lib/supabase/client";
  *
  * Review-log inserts are always safe (additive), so they have no guard.
  *
- * Operations that fail with a non-network error (e.g. RLS violation) are
- * discarded so they don't block the queue forever.
+ * Operations that fail with a non-network error are discarded so they don't
+ * block the queue forever.
  */
 export async function flushQueue(): Promise<number> {
   const ops = await peekAll();
   if (ops.length === 0) return 0;
 
-  const supabase = createClient();
   let synced = 0;
 
   for (const queued of ops) {
     try {
       const { op } = queued;
 
-      if (op.type === "update-card") {
-        // Only apply if the card hasn't been updated by another device
-        // since this offline operation was created.
-        const { error } = await supabase
-          .from("cards")
-          .update(op.fields)
-          .eq("id", op.cardId)
-          .lte("updated_at", queued.createdAt);
-        if (error) throw error;
-      } else if (op.type === "insert-review-log") {
-        const { error } = await supabase
-          .from("review_logs")
-          .insert(op.row);
-        if (error) throw error;
-      } else if (op.type === "delete-review-log") {
-        const { error } = await supabase
-          .from("review_logs")
-          .delete()
-          .eq("id", op.logId);
-        if (error) throw error;
-      }
+      await applyOp(op, { ifUnmodifiedSince: queued.createdAt });
 
       // Success (or no-op due to conflict guard) — remove from queue
       await dequeue(queued.id!);
@@ -182,7 +178,7 @@ export async function flushQueue(): Promise<number> {
       // If we're offline again, stop trying
       if (!navigator.onLine) break;
 
-      // For non-network errors (RLS, constraint, etc.), discard the op
+      // For non-network errors (constraint, permission, etc.), discard the op
       // so it doesn't block the queue permanently.
       console.error("[offline-queue] discarding failed op:", queued.op, err);
       await dequeue(queued.id!);

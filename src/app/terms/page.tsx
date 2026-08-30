@@ -73,10 +73,10 @@ export default function TermsOfServicePage() {
           <div className="flex items-center gap-3">
             <ThemeToggle />
             <Link
-              href="/login"
+              href="/decks"
               className="rounded-lg bg-accent-500/80 dark:bg-accent-500/60 px-4 py-2 text-sm font-medium text-white hover:bg-accent-600/80 dark:hover:bg-accent-400/60 transition-colors"
             >
-              Log in
+              Open app
             </Link>
           </div>
         </div>
@@ -108,8 +108,8 @@ export default function TermsOfServicePage() {
             &ldquo;our&rdquo;), not a corporation or LLC.
           </p>
           <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-            By creating an account or using the Service, you agree to be bound
-            by these Terms. If you do not agree, do not use the Service.
+            By using the Service, you agree to be bound by these Terms. If you
+            do not agree, do not use the Service.
           </p>
         </div>
 
@@ -129,11 +129,8 @@ export default function TermsOfServicePage() {
           {/* Accounts */}
           <Section title="Accounts">
             <p>
-              To use the Service, you must create an account using Google OAuth
-              or email magic link authentication. You are responsible for
-              maintaining the security of your account and for all activity that
-              occurs under it. You agree to provide accurate information when
-              creating your account.
+              Koku does not require an account. Your flashcard vault is stored
+              locally on your device.
             </p>
             <p>
               You must be at least 13 years old to use the Service. If you are
@@ -153,9 +150,8 @@ export default function TermsOfServicePage() {
                 rights of others
               </li>
               <li>
-                Attempt to gain unauthorized access to the Service, other
-                users&apos; accounts, or the underlying systems and
-                infrastructure
+                Attempt to gain unauthorized access to the Service or the
+                underlying systems and infrastructure
               </li>
               <li>
                 Interfere with or disrupt the Service, servers, or networks
@@ -176,10 +172,7 @@ export default function TermsOfServicePage() {
                 in a manner that places undue load on our infrastructure
               </li>
             </ul>
-            <p>
-              We reserve the right to suspend or terminate your account if you
-              violate these Terms.
-            </p>
+            <p>We reserve the right to restrict access if you violate these Terms.</p>
           </Section>
 
           {/* Your Content */}
@@ -200,7 +193,7 @@ export default function TermsOfServicePage() {
                 Content solely for the purpose of operating and providing the
                 Service to you. This license exists only for as long as your
                 content remains on the Service and terminates when you delete
-                your content or your account.
+                your content or local data.
               </p>
             </SubSection>
 
@@ -235,12 +228,12 @@ export default function TermsOfServicePage() {
               </p>
             </SubSection>
 
-            <SubSection title="Account Deletion">
+            <SubSection title="Data Deletion">
               <p>
-                You may delete your account and all associated data at any time
-                through the Settings page. Deletion is permanent and
-                irreversible &mdash; all decks, cards, review history, images,
-                templates, and settings will be removed.
+                You may delete all local data at any time through the Settings
+                page. Deletion is permanent and irreversible &mdash; all decks,
+                cards, review history, images, templates, and settings will be
+                removed.
               </p>
             </SubSection>
           </Section>
@@ -362,7 +355,7 @@ export default function TermsOfServicePage() {
               top of this page. Your continued use of the Service after changes
               are posted constitutes your acceptance of the updated Terms. If
               you do not agree to the updated Terms, you should stop using the
-              Service and delete your account.
+              Service and delete your local data.
             </p>
           </Section>
 

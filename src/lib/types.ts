@@ -1,6 +1,5 @@
 export interface Deck {
   id: string;
-  user_id: string;
   name: string;
   description: string | null;
   pinned: boolean;
@@ -11,7 +10,6 @@ export interface Deck {
 export interface Card {
   id: string;
   deck_id: string;
-  user_id: string;
   content: string;
   stability: number;
   difficulty: number;
@@ -30,7 +28,6 @@ export interface Card {
 export interface ReviewLog {
   id: string;
   card_id: string;
-  user_id: string;
   rating: number; // 1=Again, 2=Hard, 3=Good, 4=Easy
   state: number;
   reviewed_at: string;
@@ -39,7 +36,6 @@ export interface ReviewLog {
 }
 
 export interface UserSettings {
-  user_id: string;
   again_interval_hours: number;
   hard_interval_hours: number;
   good_interval_hours: number;
@@ -59,7 +55,6 @@ export interface UserSettings {
 
 export interface CardTemplate {
   id: string;
-  user_id: string;
   name: string;
   content: string;
   icon: string;

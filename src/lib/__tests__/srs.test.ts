@@ -8,7 +8,6 @@ function makeCard(overrides: Partial<Card> = {}): Card {
   return {
     id: "card-1",
     deck_id: "deck-1",
-    user_id: "user-1",
     content: "Front\n\n---\n\nBack",
     stability: 0,
     difficulty: 0,
@@ -28,7 +27,6 @@ function makeCard(overrides: Partial<Card> = {}): Card {
 
 function makeSettings(overrides: Partial<UserSettings> = {}): UserSettings {
   return {
-    user_id: "user-1",
     again_interval_hours: 0.5,
     hard_interval_hours: 6,
     good_interval_hours: 24,

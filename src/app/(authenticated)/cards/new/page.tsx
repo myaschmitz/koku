@@ -1,9 +1,8 @@
 "use client";
 
 import { Suspense } from "react";
-import { createClient } from "@/lib/supabase/client";
+import { getDb } from "@/lib/db";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useState } from "react";
 import { CardForm } from "@/components/card-form";
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
@@ -23,51 +22,22 @@ export default function NewCardPage() {
 }
 
 function NewCardContent() {
-  const supabase = createClient();
   const router = useRouter();
   const searchParams = useSearchParams();
   const deckId = searchParams.get("deck");
-  const [userId, setUserId] = useState<string | null>(null);
-
-  useEffect(() => {
-    supabase.auth.getUser().then(({ data: { user } }) => {
-      if (user) setUserId(user.id);
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const checkDuplicate = async (title: string) => {
     if (!deckId) return null;
-    const normalized = title.replace(/^\d+[\.\-\s]+\s*/, "").trim();
-    if (!normalized) return null;
-    const escaped = normalized.replace(/%/g, "\\%").replace(/_/g, "\\_");
-    const { data } = await supabase
-      .from("cards")
-      .select("id, content")
-      .eq("deck_id", deckId)
-      .ilike("content", `%${escaped}%`)
-      .limit(1)
-      .maybeSingle();
-    if (!data) return null;
-    const { getCardTitle } = await import("@/lib/card-utils");
-    return { id: data.id, title: getCardTitle(data.content) };
+    return getDb().cards.findDuplicate(deckId, title);
   };
 
-  const handleSubmit = async (data: {
-    content: string;
-  }) => {
-    if (!userId || !deckId) return;
-
-    const { error } = await supabase
-      .from("cards")
-      .insert({
-        deck_id: deckId,
-        user_id: userId,
-        content: data.content,
-      });
-
-    if (!error) {
+  const handleSubmit = async (data: { content: string }) => {
+    if (!deckId) return;
+    try {
+      await getDb().cards.create({ deck_id: deckId, content: data.content });
       router.push(`/decks/${deckId}`);
+    } catch {
+      // Stay on the form so the user can retry.
     }
   };
 
@@ -87,14 +57,6 @@ function NewCardContent() {
     );
   }
 
-  if (!userId) {
-    return (
-      <div className="flex items-center justify-center py-20">
-        <p className="text-slate-500 dark:text-slate-400">Loading...</p>
-      </div>
-    );
-  }
-
   return (
     <div className="max-w-2xl mx-auto space-y-6">
       <div>
@@ -106,7 +68,7 @@ function NewCardContent() {
         </Link>
         <h1 className="text-2xl font-bold mt-1">New Card</h1>
       </div>
-      <CardForm onSubmit={handleSubmit} submitLabel="Create Card" userId={userId} checkDuplicate={checkDuplicate} />
+      <CardForm onSubmit={handleSubmit} submitLabel="Create Card" checkDuplicate={checkDuplicate} />
     </div>
   );
 }
