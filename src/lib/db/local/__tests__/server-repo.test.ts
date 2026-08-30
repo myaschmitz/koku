@@ -6,10 +6,11 @@ import path from "node:path";
 // The vault location is read at open time, so it must be set before the
 // modules under test are imported.
 const dir = mkdtempSync(path.join(tmpdir(), "koku-test-"));
-process.env.KOKU_VAULT_DIR = dir;
+process.env.KOKU_VAULT_DIR = path.join(dir, "vault");
+process.env.KOKU_HOME = path.join(dir, "home");
 
 const { createLocalRepository } = await import("@/lib/db/local/server-repo");
-const { getVaultDb } = await import("@/lib/db/local/vault");
+const { getCacheDb } = await import("@/lib/db/local/vault");
 
 const db = createLocalRepository();
 
@@ -296,7 +297,7 @@ describe("templates", () => {
 describe("schema", () => {
   it("enforces foreign keys", () => {
     expect(() =>
-      getVaultDb()
+      getCacheDb()
         .prepare("INSERT INTO cards (id, deck_id, content) VALUES (?,?,?)")
         .run("orphan", "no-such-deck", "x"),
     ).toThrow();
