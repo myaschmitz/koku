@@ -115,6 +115,7 @@ Writes are: append to the current segment (atomically — write to a temp file a
 - A local write does not apply itself directly. It appends to the log and then runs the ordinary ingest pass, so its own ops reach the cache through exactly the same fold as a remote device's. That is what makes "delete the cache and replay" produce identical state rather than merely similar state, and it means the crash-recovery path is the only write path.
 - The watermark is a byte offset per *file* rather than per device, which falls out of having to glob loosely: `000002 (1).jsonl` is a different file from `000002.jsonl` and needs its own offset. A file that has shrunk since it was last read is replayed from zero, which is safe because the fold is idempotent.
 - Because column defaults would otherwise be a hidden second source of truth, the cache schema has no `now()` defaults. Every value a device can observe comes from an op, or two devices replaying the same log would disagree on `created_at`.
+- Ingestion is hostile-input tolerant all the way down. Unknown entities and unknown fields are ignored, values that SQLite cannot bind are dropped field by field, and an op that throws anyway is logged and skipped. The failure mode being designed out is a single bad line making every future ingest — including a cold rebuild — throw, which would leave the app unable to start at all.
 
 ### 5.3 Conflict resolution
 
@@ -129,6 +130,7 @@ Ops are totally ordered by `(lamport, ts, device)`. Merge is a deterministic fol
 *As built:* the fold is order-independent rather than replay-ordered. Each column carries the `(lamport, ts, device)` stamp of the op that last wrote it, and a write lands only if its own stamp is strictly newer. Sorting a batch is therefore an optimisation, not a correctness requirement: a device's ops arriving days after a peer's later edits change nothing, and re-ingesting a segment is a no-op. Three details are worth recording:
 
 - **Tombstones are absolute**, not KeePass's "newest write wins". Once a key is deleted, no op can recreate it. Ids are UUIDs, so a legitimate later create can never reuse a tombstoned key, and this removes a whole class of resurrection bugs at no real cost. Deleting a deck also emits an explicit tombstone per card in it, rather than relying on the cache's `ON DELETE CASCADE`, so a concurrent edit to one of those cards on another device cannot leave an orphan behind.
+- **A card's deck is merged, not enforced.** `cards.deck_id` is deliberately not a foreign key in the cache, and deck deletion does not cascade to cards. A cascade would be an order-dependent side effect sitting outside the fold: whether it caught a given card would depend on whether the delete was folded in before or after that card was moved elsewhere, so a device syncing incrementally and the same device rebuilding its cache from the same log could disagree. Instead a card whose deck does not exist — deleted, or simply not synced yet — is kept intact and filtered out of every read, and it reappears with its content the moment a deck it names exists. Review logs keep their foreign key and cascade, because a log's card never changes and so the cascade cannot depend on order.
 - **An op whose parent row has not arrived is buffered, not dropped.** Sync services deliver files out of order, so a card can arrive before its deck. Those ops go to a `pending_ops` table and are retried after every later ingest.
 - **Skeleton rows are unstamped.** When an update genuinely does arrive before its create, the row is materialised from schema defaults and only the fields the update touched are stamped, so the create still wins for everything else when it turns up.
 
@@ -179,12 +181,13 @@ A pleasant amount of the codebase simply goes away.
 
 The Postgres migrations port nearly one-to-one into a single local `schema.sql`, with these adjustments:
 
-- Drop all RLS policies, all `auth.users` foreign keys, and every `user_id` column.
+- Drop all RLS policies, all `auth.users` foreign keys, and every `user_id` column. `cards.deck_id` also loses its foreign key, for the merge reason given in 5.3.
 - `TIMESTAMPTZ` becomes `TEXT` holding ISO-8601 UTC, which is what the app already passes around as strings.
 - `gen_random_uuid()` becomes `crypto.randomUUID()` at the call site.
 - SQLite has no real boolean. `suspended`, `pinned`, and `vacation_mode` become `INTEGER` 0/1 and need explicit coercion back to `boolean` on read, or the UI's truthiness checks will misbehave. This is the single most likely source of subtle bugs in the port.
 - The `update_updated_at()` trigger has no equivalent, and must not have one: `updated_at` is carried in the op that changed the row, so a trigger firing at replay time would make the cache disagree with the log.
 - Keep the existing indexes; drop `user_id` from their key lists.
+- No column may default to `now()`. A default is a value the log did not supply, so two devices replaying the same log would disagree on it.
 
 ## 6. Migration
 

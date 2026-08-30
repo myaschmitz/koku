@@ -118,7 +118,16 @@ export function ingestVault(db: DatabaseSync, opsDir: string): IngestResult {
       progress = false;
       const retry: Op[] = [];
       for (const op of batch) {
-        const result = applyOp(db, op);
+        let result: ReturnType<typeof applyOp>;
+        try {
+          result = applyOp(db, op);
+        } catch (err) {
+          // One unapplicable op must never wedge the whole log: a single bad
+          // line would otherwise fail every future ingest, including a cold
+          // rebuild, and the app could not start.
+          console.error(`[koku] dropping op ${op.id} (${op.entity}/${op.op}):`, err);
+          result = "skipped";
+        }
         if (result === "pending") retry.push(op);
         else {
           if (result === "applied") applied++;

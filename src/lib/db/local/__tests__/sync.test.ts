@@ -187,6 +187,36 @@ describe("two devices", () => {
     }
   });
 
+  it("survives a card moved into a deck the other device deleted", async () => {
+    const keep = await laptop.repo.decks.create({ name: "Keep" });
+    const doomed = await laptop.repo.decks.create({ name: "Doomed" });
+    const card = await laptop.repo.cards.create({ deck_id: keep.id, content: "x" });
+    sync(laptop, phone);
+
+    await phone.repo.decks.remove(doomed.id);
+    await sleep(5);
+    // The laptop has not seen the delete and files the card into that deck.
+    await laptop.repo.cards.updateMany([card.id], { deck_id: doomed.id });
+
+    syncBoth(laptop, phone);
+
+    for (const device of [laptop, phone]) {
+      // The card followed the move, so it went down with the deck. Both
+      // devices agree, and ingestion is not wedged by a card whose deck is gone.
+      expect(await device.repo.cards.get(card.id)).toBeNull();
+      expect(await device.repo.cards.listAll()).toHaveLength(0);
+      expect(await device.repo.decks.list()).toHaveLength(1);
+    }
+    expect(snapshot(laptop)).toEqual(snapshot(phone));
+
+    // The row itself is retained, so recreating that deck would bring it back,
+    // and a cold rebuild agrees with the incremental result.
+    const before = snapshot(laptop);
+    laptop = rebuildCache(laptop);
+    expect(snapshot(laptop)).toEqual(before);
+    expect(snapshot(laptop).cards).toHaveLength(1);
+  });
+
   it("converges on the same state regardless of which device's log arrives first", async () => {
     const deck = await laptop.repo.decks.create({ name: "Rust" });
     const card = await laptop.repo.cards.create({ deck_id: deck.id, content: "x" });

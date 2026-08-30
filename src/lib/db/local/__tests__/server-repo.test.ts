@@ -295,11 +295,27 @@ describe("templates", () => {
 });
 
 describe("schema", () => {
-  it("enforces foreign keys", () => {
+  it("enforces foreign keys where the parent cannot change", () => {
     expect(() =>
       getCacheDb()
-        .prepare("INSERT INTO cards (id, deck_id, content) VALUES (?,?,?)")
-        .run("orphan", "no-such-deck", "x"),
+        .prepare(
+          "INSERT INTO review_logs (id, card_id, rating, state) VALUES (?,?,?,?)",
+        )
+        .run("orphan", "no-such-card", 1, 0),
     ).toThrow();
+  });
+
+  it("allows a card whose deck is gone, but hides it from the collection", async () => {
+    // A card's deck is mutable, so the merge cannot cascade deck deletes. Such
+    // a card is retained in case a later op moves it somewhere that exists.
+    const deck = await db.decks.create({ name: "D" });
+    const card = await db.cards.create({ deck_id: deck.id, content: "x" });
+
+    getCacheDb().prepare("DELETE FROM decks WHERE id = ?").run(deck.id);
+
+    expect(await db.cards.get(card.id)).toBeNull();
+    expect(await db.cards.listAll()).toHaveLength(0);
+    expect(await db.cards.listDue()).toHaveLength(0);
+    expect(await db.cards.countByDeck(deck.id)).toBe(0);
   });
 });

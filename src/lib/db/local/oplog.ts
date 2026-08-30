@@ -28,13 +28,15 @@ export interface EntitySpec {
   table: string;
   /** Writable columns. Anything else in `fields` is ignored, so a newer Koku's ops degrade gracefully. */
   columns: readonly string[];
-  /** Columns stored as SQLite 0/1 but carried as JSON booleans. */
-  bools: readonly string[];
   /** Columns a row cannot be created without, and which have no usable default. */
   required: readonly string[];
   /** Values used when an update arrives before its create and a skeleton row must stand in. */
   skeleton: Record<string, unknown>;
-  /** Referential guard, checked before the row is touched. */
+  /**
+   * Referential guard, checked before the row is touched. Only valid where the
+   * pointer is immutable, since a mutable one would make the guard's answer
+   * depend on fold order.
+   */
   parent?: { entity: Entity; column: string };
   /** Settings is a fixed singleton row and is never tombstoned. */
   deletable: boolean;
@@ -44,7 +46,6 @@ export const ENTITY_SPECS: Record<Entity, EntitySpec> = {
   deck: {
     table: "decks",
     columns: ["name", "description", "pinned", "created_at", "updated_at"],
-    bools: ["pinned"],
     required: [],
     skeleton: { name: "" },
     deletable: true,
@@ -67,10 +68,13 @@ export const ENTITY_SPECS: Record<Entity, EntitySpec> = {
       "created_at",
       "updated_at",
     ],
-    bools: ["suspended"],
     required: ["deck_id"],
     skeleton: {},
-    parent: { entity: "deck", column: "deck_id" },
+    // No parent guard: which deck a card belongs to is itself decided by the
+    // merge, so refusing an op because the deck is missing or deleted would
+    // make the fold depend on arrival order. Card ops always apply; a card
+    // whose deck does not exist is simply not part of the collection, and
+    // becomes part of it again if a later op moves it somewhere that is.
     deletable: true,
   },
   review_log: {
@@ -83,7 +87,6 @@ export const ENTITY_SPECS: Record<Entity, EntitySpec> = {
       "elapsed_days",
       "scheduled_days",
     ],
-    bools: [],
     required: ["card_id", "rating", "state"],
     skeleton: {},
     parent: { entity: "card", column: "card_id" },
@@ -92,7 +95,6 @@ export const ENTITY_SPECS: Record<Entity, EntitySpec> = {
   card_template: {
     table: "card_templates",
     columns: ["name", "content", "icon", "created_at", "updated_at"],
-    bools: [],
     required: [],
     skeleton: { name: "" },
     deletable: true,
@@ -116,7 +118,6 @@ export const ENTITY_SPECS: Record<Entity, EntitySpec> = {
       "created_at",
       "updated_at",
     ],
-    bools: ["vacation_mode"],
     required: [],
     skeleton: {},
     deletable: false,

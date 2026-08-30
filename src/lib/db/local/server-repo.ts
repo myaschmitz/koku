@@ -47,6 +47,12 @@ function rowToSettings(r: Row): UserSettings {
   } as unknown as UserSettings;
 }
 
+/**
+ * A card whose deck has been deleted is kept in the cache — a later op may move
+ * it into a deck that still exists — but it is not part of the collection.
+ */
+const IN_LIVE_DECK = "EXISTS (SELECT 1 FROM decks d WHERE d.id = cards.deck_id)";
+
 /** Drops undefined entries, so update ops stay sparse. */
 function defined(fields: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(
@@ -104,6 +110,10 @@ export function createLocalRepository(vault?: VaultContext): Repository {
   const exists = (table: string, id: string) =>
     db().prepare(`SELECT 1 FROM ${table} WHERE id = ?`).get(id) !== undefined;
 
+  function requireDeck(deckId: string): void {
+    if (!exists("decks", deckId)) throw new Error(`No such deck: ${deckId}`);
+  }
+
   /** Filters a caller's id list down to rows that actually exist. */
   function existingIds(table: string, ids: string[]): string[] {
     const holes = ids.map(() => "?").join(",");
@@ -121,34 +131,44 @@ export function createLocalRepository(vault?: VaultContext): Repository {
   const cards: Repository["cards"] = {
     async listByDeck(deckId) {
       return db()
-        .prepare("SELECT * FROM cards WHERE deck_id = ? ORDER BY created_at ASC")
+        .prepare(
+          `SELECT * FROM cards WHERE deck_id = ? AND ${IN_LIVE_DECK}
+           ORDER BY created_at ASC`,
+        )
         .all(deckId)
         .map(rowToCard);
     },
 
     async listAll() {
       return db()
-        .prepare("SELECT * FROM cards ORDER BY created_at ASC")
+        .prepare(
+          `SELECT * FROM cards WHERE ${IN_LIVE_DECK} ORDER BY created_at ASC`,
+        )
         .all()
         .map(rowToCard);
     },
 
     async listDue(deckId) {
       const sql = `SELECT * FROM cards
-        WHERE suspended = 0 AND due <= ?${deckId ? " AND deck_id = ?" : ""}
+        WHERE suspended = 0 AND due <= ? AND ${IN_LIVE_DECK}
+        ${deckId ? "AND deck_id = ?" : ""}
         ORDER BY state ASC, due ASC`;
       const args = deckId ? [nowIso(), deckId] : [nowIso()];
       return db().prepare(sql).all(...args).map(rowToCard);
     },
 
     async get(id) {
-      const row = db().prepare("SELECT * FROM cards WHERE id = ?").get(id);
+      const row = db()
+        .prepare(`SELECT * FROM cards WHERE id = ? AND ${IN_LIVE_DECK}`)
+        .get(id);
       return row ? rowToCard(row) : null;
     },
 
     async countByDeck(deckId) {
       const row = db()
-        .prepare("SELECT COUNT(*) AS n FROM cards WHERE deck_id = ?")
+        .prepare(
+          `SELECT COUNT(*) AS n FROM cards WHERE deck_id = ? AND ${IN_LIVE_DECK}`,
+        )
         .get(deckId) as Row;
       return Number(row?.n ?? 0);
     },
@@ -171,6 +191,7 @@ export function createLocalRepository(vault?: VaultContext): Repository {
     },
 
     async create(input) {
+      requireDeck(input.deck_id);
       const id = input.id ?? newId();
       const ts = nowIso();
       commit(
@@ -182,6 +203,7 @@ export function createLocalRepository(vault?: VaultContext): Repository {
 
     async createMany(inputs) {
       if (inputs.length === 0) return;
+      for (const input of inputs) requireDeck(input.deck_id);
       const ts = nowIso();
       commit(
         inputs.map((input) => ({
@@ -195,6 +217,7 @@ export function createLocalRepository(vault?: VaultContext): Repository {
     },
 
     async update(id, fields, opts?: UpdateOptions) {
+      if (typeof fields.deck_id === "string") requireDeck(fields.deck_id);
       const row = db()
         .prepare("SELECT updated_at FROM cards WHERE id = ?")
         .get(id) as Row | undefined;
@@ -228,6 +251,7 @@ export function createLocalRepository(vault?: VaultContext): Repository {
     async updateMany(ids, fields) {
       const changed = defined({ ...fields });
       if (ids.length === 0 || Object.keys(changed).length === 0) return;
+      if (typeof changed.deck_id === "string") requireDeck(changed.deck_id);
 
       const ts = nowIso();
       commit(
@@ -273,7 +297,10 @@ export function createLocalRepository(vault?: VaultContext): Repository {
         const decks = await this.list(order);
         const countable = (
           db()
-            .prepare("SELECT deck_id, state, suspended, due FROM cards")
+            .prepare(
+              `SELECT deck_id, state, suspended, due FROM cards
+               WHERE ${IN_LIVE_DECK}`,
+            )
             .all() as Row[]
         ).map((r) => ({ ...r, suspended: toBool(r.suspended) }));
         return pinnedFirst(withDeckCounts(decks, countable as never));

@@ -171,19 +171,27 @@ describe("sync artifacts", () => {
 });
 
 describe("arrival order", () => {
-  it("holds an op whose parent has not arrived, then applies it", () => {
-    land(device, "000002.jsonl", cardOp("card-1", "deck-1", "ownership", 5));
+  it("holds a review log whose card has not arrived, then applies it", () => {
+    const logOp = op({
+      entity: "review_log",
+      op: "create",
+      key: "log-1",
+      lamport: 5,
+      fields: { card_id: "card-1", rating: 3, state: 1, reviewed_at: TS },
+    });
+
+    land(device, "000002.jsonl", logOp);
     pull(device);
 
-    expect(snapshot(device).cards).toHaveLength(0);
+    expect(snapshot(device).reviewLogs).toHaveLength(0);
     expect(
       device.vault.db.prepare("SELECT COUNT(*) AS n FROM pending_ops").get(),
     ).toEqual({ n: 1 });
 
-    land(device, "000001.jsonl", deckOp("deck-1", "Rust", 1));
+    land(device, "000001.jsonl", deckOp("deck-1", "Rust", 1) + cardOp("card-1", "deck-1", "x", 2));
     pull(device);
 
-    expect(snapshot(device).cards).toHaveLength(1);
+    expect(snapshot(device).reviewLogs).toHaveLength(1);
     expect(
       device.vault.db.prepare("SELECT COUNT(*) AS n FROM pending_ops").get(),
     ).toEqual({ n: 0 });
@@ -294,5 +302,129 @@ describe("segments", () => {
     expect(readdirSync(dir).sort()).toEqual(["000001.jsonl", "000002.jsonl"]);
     // The junk line is skipped, and the card in the new segment still applies.
     expect(await device.repo.cards.listAll()).toHaveLength(1);
+  });
+});
+
+describe("deck membership is mutable, so it is never cascaded", () => {
+  it("keeps but hides a card moved into a deck that was deleted elsewhere", async () => {
+    land(
+      device,
+      "000001.jsonl",
+      deckOp("deck-1", "Rust", 1) +
+        deckOp("deck-2", "Go", 2) +
+        cardOp("card-1", "deck-1", "ownership", 3),
+    );
+    pull(device);
+
+    land(
+      device,
+      "000002.jsonl",
+      op({ entity: "deck", op: "delete", key: "deck-2", lamport: 4 }) +
+        op({
+          entity: "card",
+          op: "update",
+          key: "card-1",
+          lamport: 5,
+          fields: { deck_id: "deck-2" },
+        }),
+    );
+    pull(device);
+
+    // The move applies — the card's deck is decided by the merge like any other
+    // field — but the card is no longer part of the collection, because the
+    // deck it now names is gone.
+    const [card] = snapshot(device).cards as { deck_id: string; content: string }[];
+    expect(card).toMatchObject({ deck_id: "deck-2", content: "ownership" });
+    expect(await device.repo.cards.get("card-1")).toBeNull();
+    expect(await device.repo.cards.listAll()).toHaveLength(0);
+  });
+
+  it("shows a card again once the deck it was moved to arrives", async () => {
+    land(device, "000001.jsonl", deckOp("deck-1", "Rust", 1) + cardOp("card-1", "deck-1", "x", 2));
+    land(
+      device,
+      "000002.jsonl",
+      op({
+        entity: "card",
+        op: "update",
+        key: "card-1",
+        lamport: 5,
+        fields: { deck_id: "deck-2" },
+      }),
+    );
+    pull(device);
+    // The move landed, but there is nothing to show it in yet.
+    expect((snapshot(device).cards[0] as { deck_id: string }).deck_id).toBe("deck-2");
+    expect(await device.repo.cards.listAll()).toHaveLength(0);
+
+    land(device, "000003.jsonl", deckOp("deck-2", "Go", 3));
+    pull(device);
+    expect(await device.repo.cards.listByDeck("deck-2")).toHaveLength(1);
+  });
+
+  it("keeps a card that was moved out of a deck before that deck was deleted", () => {
+    // Folded in one batch, the delete is processed while the card still points
+    // at the doomed deck. Folded incrementally, it is not. Both must agree.
+    const ops =
+      deckOp("deck-1", "Rust", 1) +
+      deckOp("deck-2", "Go", 2) +
+      cardOp("card-1", "deck-1", "important content", 3) +
+      op({ entity: "deck", op: "delete", key: "deck-1", lamport: 5 }) +
+      op({
+        entity: "card",
+        op: "update",
+        key: "card-1",
+        lamport: 7,
+        fields: { deck_id: "deck-2", updated_at: TS },
+      });
+
+    const incremental = makeDevice(root, "incremental");
+    land(device, "000001.jsonl", ops);
+    pull(device);
+
+    // Same ops, delivered in three deliveries instead of one.
+    const parts = ops.trimEnd().split("\n").map((l) => `${l}\n`);
+    land(incremental, "000001.jsonl", parts[0] + parts[1] + parts[2]);
+    pull(incremental);
+    land(incremental, "000002.jsonl", parts[4]);
+    pull(incremental);
+    land(incremental, "000003.jsonl", parts[3]);
+    pull(incremental);
+
+    expect(snapshot(device).cards).toEqual(snapshot(incremental).cards);
+    const [card] = snapshot(device).cards as { deck_id: string; content: string }[];
+    expect(card).toMatchObject({ deck_id: "deck-2", content: "important content" });
+    incremental.vault.close();
+  });
+});
+
+describe("hostile values", () => {
+  it("drops fields it cannot bind instead of failing the whole log", () => {
+    land(
+      device,
+      "000001.jsonl",
+      op({
+        entity: "deck",
+        op: "create",
+        key: "deck-1",
+        lamport: 1,
+        fields: {
+          name: "Rust",
+          description: { nested: "object" },
+          pinned: true,
+          created_at: TS,
+          updated_at: TS,
+        },
+      }) + cardOp("card-1", "deck-1", "still applied", 2),
+    );
+
+    pull(device);
+
+    const [deck] = snapshot(device).decks as { name: string; description: unknown; pinned: number }[];
+    expect(deck.name).toBe("Rust");
+    expect(deck.description).toBeNull();
+    // JSON booleans still land as SQLite 0/1.
+    expect(deck.pinned).toBe(1);
+    expect(snapshot(device).cards).toHaveLength(1);
   });
 });

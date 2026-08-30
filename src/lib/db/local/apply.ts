@@ -17,8 +17,18 @@ export type ApplyResult = "applied" | "skipped" | "pending";
 
 type Row = Record<string, unknown>;
 
-const toSqlite = (spec: EntitySpec, field: string, value: unknown) =>
-  spec.bools.includes(field) ? (value ? 1 : 0) : (value as never);
+/**
+ * SQLite binds null, numbers and strings. Anything else in an op — a nested
+ * object from a corrupted line, or a type a future Koku uses — is dropped, so
+ * one odd value costs one field instead of wedging the whole log.
+ */
+function toSqlite(value: unknown): unknown | undefined {
+  if (value === null || typeof value === "number" || typeof value === "string") {
+    return value;
+  }
+  if (typeof value === "boolean") return value ? 1 : 0;
+  return undefined;
+}
 
 /** Newer wins, comparing the same `(lamport, ts, device)` triple the fold sorts by. */
 function isNewer(op: Op, row: Row | undefined): boolean {
@@ -85,22 +95,28 @@ function applyDelete(db: DatabaseSync, spec: EntitySpec, op: Op): ApplyResult {
 function applyWrite(db: DatabaseSync, spec: EntitySpec, op: Op): ApplyResult {
   if (tombstoneOf(db, op.entity, op.key)) return "skipped";
 
-  const fields = Object.fromEntries(
-    Object.entries(op.fields ?? {}).filter(
-      ([k, v]) => spec.columns.includes(k) && v !== undefined,
-    ),
-  );
+  const fields: Row = {};
+  for (const [key, value] of Object.entries(op.fields ?? {})) {
+    if (!spec.columns.includes(key)) continue;
+    const bound = toSqlite(value);
+    if (bound !== undefined) fields[key] = bound;
+  }
 
   const exists = rowExists(db, spec.table, op.key);
 
   if (spec.parent) {
-    const parentKey = exists
-      ? ((
-          db
-            .prepare(`SELECT ${spec.parent.column} AS p FROM ${spec.table} WHERE id = ?`)
-            .get(op.key) as Row
-        ).p as string)
-      : (fields[spec.parent.column] as string | undefined);
+    // The op's own value first: an op that moves a card to another deck must be
+    // checked against the deck it is moving to, not the one it is leaving.
+    const parentKey = (fields[spec.parent.column] ??
+      (exists
+        ? (
+            db
+              .prepare(
+                `SELECT ${spec.parent.column} AS p FROM ${spec.table} WHERE id = ?`,
+              )
+              .get(op.key) as Row
+          ).p
+        : undefined)) as string | undefined;
 
     if (!parentKey) return "pending";
     const parentSpec = ENTITY_SPECS[spec.parent.entity];
@@ -122,7 +138,7 @@ function applyWrite(db: DatabaseSync, spec: EntitySpec, op: Op): ApplyResult {
     const holes = ["?", ...cols.map(() => "?")].join(",");
     db.prepare(
       `INSERT INTO ${spec.table} (${columnList}) VALUES (${holes})`,
-    ).run(op.key, ...(cols.map((c) => toSqlite(spec, c, seed[c])) as never[]));
+    ).run(op.key, ...(cols.map((c) => seed[c]) as never[]));
     // Skeleton values are deliberately left unstamped, so the real create op
     // still wins for them whenever it turns up.
   }
@@ -142,7 +158,7 @@ function applyWrite(db: DatabaseSync, spec: EntitySpec, op: Op): ApplyResult {
     if (!isNewer(op, current)) continue;
 
     db.prepare(`UPDATE ${spec.table} SET ${field} = ? WHERE id = ?`).run(
-      toSqlite(spec, field, value),
+      value as never,
       op.key,
     );
     writeStamp.run(op.entity, op.key, field, op.lamport, op.ts, op.device);

@@ -26,7 +26,13 @@ CREATE TABLE IF NOT EXISTS decks (
 
 CREATE TABLE IF NOT EXISTS cards (
   id              TEXT PRIMARY KEY,
-  deck_id         TEXT NOT NULL REFERENCES decks(id) ON DELETE CASCADE,
+  -- Deliberately not a foreign key. A card's deck is mutable, so a cascade
+  -- from decks would be an order-dependent side effect outside the merge:
+  -- whether it caught a card would depend on whether the delete was folded in
+  -- before or after that card was moved elsewhere. A card whose deck is gone
+  -- is instead kept, hidden from reads, and restored intact if a later op
+  -- moves it into a deck that still exists.
+  deck_id         TEXT NOT NULL,
   content         TEXT NOT NULL DEFAULT '',
   stability       REAL NOT NULL DEFAULT 0,
   difficulty      REAL NOT NULL DEFAULT 0,
@@ -44,6 +50,8 @@ CREATE TABLE IF NOT EXISTS cards (
 
 CREATE TABLE IF NOT EXISTS review_logs (
   id             TEXT PRIMARY KEY,
+  -- Safe to cascade, unlike cards: a log's card never changes, so the cascade
+  -- cannot depend on fold order.
   card_id        TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
   rating         INTEGER NOT NULL, -- 1=Again 2=Hard 3=Good 4=Easy
   state          INTEGER NOT NULL, -- card state BEFORE the review
