@@ -1,6 +1,5 @@
 "use client";
 
-import { createClient } from "@/lib/supabase/client";
 import { getDb } from "@/lib/db";
 import { useEffect, useRef, useState } from "react";
 import { useTheme } from "next-themes";
@@ -53,13 +52,11 @@ const HARD_OPTIONS = [
 ];
 
 export default function SettingsPage() {
-  const supabaseAuth = createClient();
   const db = getDb();
   const { theme, setTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
   const [settings, setSettings] = useState<UserSettings | null>(null);
   const [loading, setLoading] = useState(true);
-  const [email, setEmail] = useState("");
   const lastSavedValues = useRef<string | null>(null);
   const saveTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -74,13 +71,6 @@ export default function SettingsPage() {
 
   useEffect(() => {
     const fetchSettings = async () => {
-      const {
-        data: { user },
-      } = await supabaseAuth.auth.getUser();
-      if (!user) return;
-
-      setEmail(user.email ?? "");
-
       const data = await db.settings.get();
       // Snapshot initial values BEFORE setSettings so the auto-save effect
       // sees the ref and skips the first render (avoids spurious "Settings saved" toast).
@@ -657,29 +647,13 @@ export default function SettingsPage() {
         )}
       </section>
 
-      {/* Account */}
+      {/* Data */}
       <section className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-6 space-y-4">
         <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-          Account
+          Data
         </h2>
 
         <div>
-          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
-            Email
-          </label>
-          <p className="text-sm text-slate-900 dark:text-slate-100">{email}</p>
-        </div>
-
-        <div className="flex gap-3">
-          <button
-            onClick={async () => {
-              await supabaseAuth.auth.signOut();
-              window.location.href = "/login";
-            }}
-            className="rounded-lg border border-slate-300 dark:border-slate-600 px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
-          >
-            Sign out
-          </button>
           <button
             onClick={() => {
               setShowDeleteModal(true);
@@ -688,26 +662,26 @@ export default function SettingsPage() {
             }}
             className="rounded-lg border border-red-300 dark:border-red-700 px-4 py-2 text-sm font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors"
           >
-            Delete account
+            Delete all data
           </button>
         </div>
       </section>
 
-      {/* Delete Account Modal */}
+      {/* Delete Data Modal */}
       {showDeleteModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
           <div
             role="alertdialog"
             aria-modal="true"
-            aria-labelledby="delete-account-dialog-title"
+            aria-labelledby="delete-data-dialog-title"
             className="mx-4 w-full max-w-md rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-6 space-y-4 shadow-xl"
           >
-            <h3 id="delete-account-dialog-title" className="text-lg font-semibold text-red-600 dark:text-red-400">
-              Delete Account
+            <h3 id="delete-data-dialog-title" className="text-lg font-semibold text-red-600 dark:text-red-400">
+              Delete All Data
             </h3>
             <p className="text-sm text-slate-600 dark:text-slate-300">
-              This will permanently delete your account and all your data,
-              including all decks, cards, review history, and uploaded images.
+              This will permanently delete all local data, including all decks,
+              cards, review history, and uploaded images.
               This action cannot be undone.
             </p>
             <div>
@@ -745,10 +719,10 @@ export default function SettingsPage() {
                   setDeleteError("");
                   try {
                     await db.maintenance.deleteAllData();
-                    window.location.href = "/login";
+                    window.location.href = "/decks";
                   } catch {
                     setDeleteError(
-                      "Failed to delete account. Please try again.",
+                      "Failed to delete data. Please try again.",
                     );
                     setDeleting(false);
                   }
@@ -756,7 +730,7 @@ export default function SettingsPage() {
                 disabled={deleting || deleteConfirm !== "delete"}
                 className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 transition-colors disabled:opacity-50"
               >
-                {deleting ? "Deleting..." : "Delete Account"}
+                {deleting ? "Deleting..." : "Delete All Data"}
               </button>
             </div>
           </div>

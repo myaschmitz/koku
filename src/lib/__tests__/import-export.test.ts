@@ -4,11 +4,16 @@ import path from "path";
 // Mock sql.js to use the actual wasm binary from node_modules instead of /sql-wasm.wasm
 vi.mock("sql.js", async () => {
   const actual = await vi.importActual<typeof import("sql.js")>("sql.js");
-  const wasmBinary = await import("fs").then((fs) =>
+  const wasmFile = await import("fs").then((fs) =>
     fs.readFileSync(
       path.join(__dirname, "../../../node_modules/sql.js/dist/sql-wasm.wasm")
     )
   );
+  // Narrow the Buffer to a standalone ArrayBuffer, which is what sql.js expects.
+  const wasmBinary = wasmFile.buffer.slice(
+    wasmFile.byteOffset,
+    wasmFile.byteOffset + wasmFile.byteLength
+  ) as ArrayBuffer;
   return {
     ...actual,
     default: () => actual.default({ wasmBinary }),

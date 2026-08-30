@@ -73,10 +73,10 @@ export default function PrivacyPolicyPage() {
           <div className="flex items-center gap-3">
             <ThemeToggle />
             <Link
-              href="/login"
+              href="/decks"
               className="rounded-lg bg-accent-500/80 dark:bg-accent-500/60 px-4 py-2 text-sm font-medium text-white hover:bg-accent-600/80 dark:hover:bg-accent-400/60 transition-colors"
             >
-              Log in
+              Open app
             </Link>
           </div>
         </div>
@@ -117,22 +117,14 @@ export default function PrivacyPolicyPage() {
           {/* Information We Collect */}
           <Section title="Information We Collect">
             <SubSection title="Account Information">
-              <p>When you create an account, we collect:</p>
-              <ul className="list-disc pl-5 space-y-1">
-                <li>
-                  <strong>Email address</strong> &mdash; provided through Google
-                  OAuth or magic link authentication
-                </li>
-                <li>
-                  <strong>Google profile information</strong> &mdash; if you
-                  sign in with Google, we receive your name and email address as
-                  provided by Google&apos;s OAuth service
-                </li>
-              </ul>
+              <p>
+                Koku does not require an account and does not collect an email
+                address or profile information to use the app.
+              </p>
             </SubSection>
 
             <SubSection title="User-Generated Content">
-              <p>When you use the Service, we store:</p>
+              <p>When you use the Service, Koku stores locally on your device:</p>
               <ul className="list-disc pl-5 space-y-1">
                 <li>
                   <strong>Flashcard content</strong> &mdash; decks, cards
@@ -152,7 +144,7 @@ export default function PrivacyPolicyPage() {
             </SubSection>
 
             <SubSection title="Study Data">
-              <p>We collect data related to your study activity, including:</p>
+              <p>Koku stores data related to your study activity, including:</p>
               <ul className="list-disc pl-5 space-y-1">
                 <li>
                   <strong>Review history</strong> &mdash; timestamps, ratings
@@ -181,23 +173,17 @@ export default function PrivacyPolicyPage() {
 
             <SubSection title="Locally Stored Data">
               <p>
-                The Service uses <strong>IndexedDB</strong> in your browser to
-                temporarily queue review data when you are offline. This data is
-                stored locally on your device and is automatically synced to our
-                servers when your internet connection is restored. We also
-                request persistent storage permission from your browser to
-                prevent this offline queue from being cleared unexpectedly.
+                The Service stores your vault in a local SQLite database on your
+                device. Browser storage may also be used for preferences and
+                offline app behavior.
               </p>
             </SubSection>
 
             <SubSection title="Cookies">
               <p>
-                We use cookies strictly for{" "}
-                <strong>authentication and session management</strong>. These
-                cookies are set by Supabase (our authentication and database
-                provider) and are necessary for the Service to function. We do
-                not use advertising cookies, tracking cookies, or any
-                third-party cookies for analytics or marketing purposes.
+                Koku does not use account cookies. We do not use advertising
+                cookies, tracking cookies, or third-party cookies for analytics
+                or marketing purposes.
               </p>
             </SubSection>
           </Section>
@@ -206,14 +192,8 @@ export default function PrivacyPolicyPage() {
           <Section title="How We Use Your Information">
             <p>We use the information we collect solely to:</p>
             <ul className="list-disc pl-5 space-y-1">
-              <li>
-                Provide and operate the Service (authentication, storing your
-                flashcards, scheduling reviews)
-              </li>
-              <li>
-                Sync your study progress across devices and after offline
-                sessions
-              </li>
+              <li>Provide and operate the Service locally on your device</li>
+              <li>Store your flashcards and schedule reviews</li>
               <li>Apply your personalization settings</li>
               <li>Enable data import and export features</li>
             </ul>
@@ -230,29 +210,8 @@ export default function PrivacyPolicyPage() {
               We do <strong>not</strong> sell, rent, or share your personal
               information with third parties for their own purposes.
             </p>
-            <p>
-              Your data is processed by the following service providers, solely
-              to operate the Service:
-            </p>
+            <p>Your local vault data is not shared with service providers.</p>
             <div className="space-y-3">
-              <div className="rounded-md border border-slate-200 dark:border-slate-600 p-4">
-                <p className="font-semibold text-slate-800 dark:text-slate-200">
-                  Supabase
-                </p>
-                <p className="mt-1">
-                  Cloud database and authentication provider. Your account
-                  information, flashcard content, images, and study data are
-                  stored in Supabase&apos;s infrastructure.{" "}
-                  <a
-                    href="https://supabase.com/privacy"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-accent-500 hover:text-accent-600 dark:hover:text-accent-400 underline"
-                  >
-                    Privacy policy
-                  </a>
-                </p>
-              </div>
               <div className="rounded-md border border-slate-200 dark:border-slate-600 p-4">
                 <p className="font-semibold text-slate-800 dark:text-slate-200">
                   Vercel
@@ -270,23 +229,6 @@ export default function PrivacyPolicyPage() {
                   </a>
                 </p>
               </div>
-              <div className="rounded-md border border-slate-200 dark:border-slate-600 p-4">
-                <p className="font-semibold text-slate-800 dark:text-slate-200">
-                  Google
-                </p>
-                <p className="mt-1">
-                  If you sign in via Google OAuth, Google processes your
-                  authentication.{" "}
-                  <a
-                    href="https://policies.google.com/privacy"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-accent-500 hover:text-accent-600 dark:hover:text-accent-400 underline"
-                  >
-                    Privacy policy
-                  </a>
-                </p>
-              </div>
             </div>
           </Section>
 
@@ -295,19 +237,16 @@ export default function PrivacyPolicyPage() {
             <p>We take reasonable measures to protect your data, including:</p>
             <ul className="list-disc pl-5 space-y-1">
               <li>
-                <strong>Row Level Security (RLS)</strong> &mdash; enforced at
-                the database level, ensuring that each user can only access
-                their own data
+                <strong>Local storage</strong> &mdash; your vault is kept on
+                your device instead of a shared hosted database
               </li>
               <li>
                 <strong>Encrypted connections</strong> &mdash; all data
-                transmitted between your browser and the Service is encrypted
-                via HTTPS
+                transmitted to the Service website is encrypted via HTTPS
               </li>
               <li>
-                <strong>Scoped storage</strong> &mdash; uploaded images are
-                stored in user-specific directories with access policies that
-                restrict access to the owning user
+                <strong>Local images</strong> &mdash; uploaded images are stored
+                alongside your local vault data
               </li>
             </ul>
             <p>
@@ -319,15 +258,13 @@ export default function PrivacyPolicyPage() {
 
           {/* Data Retention and Deletion */}
           <Section title="Data Retention and Deletion">
-            <p>We retain your data for as long as your account is active.</p>
+            <p>Your data remains in your local vault until you delete it.</p>
             <p>
               You can{" "}
-              <strong>delete your account and all associated data</strong> at
-              any time through the Settings page in the application. When you
-              delete your account:
+              <strong>delete all local data</strong> at any time through the
+              Settings page in the application. When you delete your data:
             </p>
             <ul className="list-disc pl-5 space-y-1">
-              <li>Your user account is permanently removed</li>
               <li>
                 All decks, cards, tags, review history, templates, and settings
                 are permanently deleted
@@ -370,8 +307,8 @@ export default function PrivacyPolicyPage() {
                 <strong>Correct</strong> inaccurate personal data
               </li>
               <li>
-                <strong>Delete</strong> your account and personal data
-                (available directly in the app via Settings)
+                <strong>Delete</strong> your local data (available directly in
+                the app via Settings)
               </li>
               <li>
                 <strong>Export</strong> your data (available directly in the

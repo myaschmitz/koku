@@ -85,12 +85,8 @@ export function DuplicateDeckModal({
           name: name.trim(),
           description: description.trim() || null,
         });
-      } catch (err) {
-        toast.error(
-          err instanceof Error && err.message === "Not authenticated"
-            ? "Not authenticated"
-            : "Failed to create deck",
-        );
+      } catch {
+        toast.error("Failed to create deck");
         return;
       }
 

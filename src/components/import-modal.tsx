@@ -120,10 +120,7 @@ export function ImportModal({
             description: `Imported from ${preview.file.name}`,
           });
           deckId = deck.id;
-        } catch (err) {
-          if (err instanceof Error && err.message === "Not authenticated") {
-            throw err;
-          }
+        } catch {
           throw new Error("Failed to create deck");
         }
       }
@@ -147,9 +144,6 @@ export function ImportModal({
       try {
         await db.cards.createMany(rows);
       } catch (err) {
-        if (err instanceof Error && err.message === "Not authenticated") {
-          throw err;
-        }
         const message = err instanceof Error ? err.message : "Unknown error";
         throw new Error(`Failed to import cards: ${message}`);
       }

@@ -202,7 +202,6 @@ export default function DeckDetailPage() {
   const [loading, setLoading] = useState(true);
   const [dueCount, setDueCount] = useState(0);
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [userId, setUserId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useViewMode<ViewMode>("deck-detail", "grid");
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [viewCardId, setViewCardId] = useState<string | null>(null);
@@ -293,7 +292,6 @@ export default function DeckDetailPage() {
         db.decks.get(deckId),
       ]);
 
-      setUserId(settings.user_id);
       setUserTemplates(templates as CardTemplate[]);
       if (settings.default_template) {
         setDefaultTemplateId(settings.default_template);
@@ -421,7 +419,6 @@ export default function DeckDetailPage() {
   };
 
   const handleBulkDuplicate = async (targetDeckId: string) => {
-    if (!userId) return;
     setBulkActionLoading(true);
     const selectedCards = cards.filter((c) => selectedCardIds.has(c.id));
 
@@ -892,8 +889,7 @@ export default function DeckDetailPage() {
         </>
       )}
 
-      {userId && (
-        <>
+      <>
           <CreateCardModal
             deckId={deckId}
             open={showCreateModal}
@@ -909,7 +905,6 @@ export default function DeckDetailPage() {
             }
           />
         </>
-      )}
 
       <CardViewModal
         card={cards.find((c) => c.id === viewCardId) ?? null}
@@ -1030,8 +1025,7 @@ export default function DeckDetailPage() {
       )}
 
       {/* Bulk Move/Duplicate Modals */}
-      {userId && (
-        <>
+      <>
           <BulkCardActionModal
             open={showBulkMoveModal}
             onClose={() => setShowBulkMoveModal(false)}
@@ -1051,17 +1045,14 @@ export default function DeckDetailPage() {
             loading={bulkActionLoading}
           />
         </>
-      )}
 
-      {userId && (
-        <DuplicateCardModal
-          card={duplicateCard}
-          currentDeckId={deckId}
-          open={duplicateCard !== null}
-          onClose={() => setDuplicateCard(null)}
-          onDuplicated={refreshCards}
-        />
-      )}
+      <DuplicateCardModal
+        card={duplicateCard}
+        currentDeckId={deckId}
+        open={duplicateCard !== null}
+        onClose={() => setDuplicateCard(null)}
+        onDuplicated={refreshCards}
+      />
     </div>
   );
 }

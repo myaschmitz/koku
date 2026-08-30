@@ -2,7 +2,7 @@ import { NavHeader } from "@/components/nav-header";
 import { FontSettings } from "@/components/font-settings";
 import { AccentSettings } from "@/components/accent-settings";
 
-export default function AuthenticatedLayout({
+export default function AppLayout({
   children,
 }: {
   children: React.ReactNode;

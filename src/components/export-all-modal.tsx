@@ -59,10 +59,7 @@ export function ExportAllModal({ open, onClose }: ExportAllModalProps) {
       let decks: Deck[];
       try {
         decks = await db.decks.list("name");
-      } catch (err) {
-        if (err instanceof Error && err.message === "Not authenticated") {
-          throw err;
-        }
+      } catch {
         throw new Error("Failed to fetch decks");
       }
       if (decks.length === 0) {
@@ -75,10 +72,7 @@ export function ExportAllModal({ open, onClose }: ExportAllModalProps) {
       let allCards: Card[];
       try {
         allCards = await db.cards.listAll();
-      } catch (err) {
-        if (err instanceof Error && err.message === "Not authenticated") {
-          throw err;
-        }
+      } catch {
         throw new Error("Failed to fetch cards");
       }
 
