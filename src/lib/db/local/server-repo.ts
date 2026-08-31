@@ -19,16 +19,17 @@ import type {
   TemplateInput,
   UpdateOptions,
 } from "../repository";
-import { blobsDir, getVaultDb } from "./vault";
+import { ensureIngested, ingestVault } from "./ingest";
+import { appendOps, SETTINGS_KEY, type Op, type OpInput } from "./oplog";
+import { blobsDir, getVault, type VaultContext } from "./vault";
 
 type Row = Record<string, unknown>;
 
 const nowIso = () => new Date().toISOString();
 const newId = () => crypto.randomUUID();
 
-/** SQLite has no boolean, so 0/1 round-trips through these. */
+/** SQLite has no boolean, so 0/1 round-trips through this on read. */
 const toBool = (v: unknown) => v === 1 || v === true;
-const fromBool = (v: unknown) => (v ? 1 : 0);
 
 function rowToDeck(r: Row): Deck {
   return { ...r, pinned: toBool(r.pinned) } as unknown as Deck;
@@ -46,56 +47,128 @@ function rowToSettings(r: Row): UserSettings {
   } as unknown as UserSettings;
 }
 
-/** Builds `SET a = ?, b = ?` plus values, skipping undefined fields. */
-function setClause(fields: Record<string, unknown>, boolKeys: string[] = []) {
-  const keys = Object.keys(fields).filter((k) => fields[k] !== undefined);
-  const assignments = keys.map((k) => `${k} = ?`).join(", ");
-  const values = keys.map((k) =>
-    boolKeys.includes(k) ? fromBool(fields[k]) : (fields[k] as never),
+/**
+ * A card whose deck has been deleted is kept in the cache — a later op may move
+ * it into a deck that still exists — but it is not part of the collection.
+ */
+const IN_LIVE_DECK = "EXISTS (SELECT 1 FROM decks d WHERE d.id = cards.deck_id)";
+
+/** Drops undefined entries, so update ops stay sparse. */
+function defined(fields: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(fields).filter(([, v]) => v !== undefined),
   );
-  return { assignments, values, keys };
 }
 
-export function createLocalRepository(): Repository {
-  const db = () => getVaultDb();
+export function createLocalRepository(vault?: VaultContext): Repository {
+  const ctx = () => vault ?? getVault();
+
+  /** Read handle. Picks up other devices' ops before answering. */
+  function db() {
+    const v = ctx();
+    ensureIngested(v.db, v.opsDir);
+    return v.db;
+  }
+
+  function nextLamport(v: VaultContext): number {
+    const row = v.db
+      .prepare("SELECT value FROM meta WHERE key = 'lamport'")
+      .get() as Row | undefined;
+    return Number(row?.value ?? 0) + 1;
+  }
+
+  /**
+   * Appends ops to this device's log, then folds them into the cache through
+   * the same ingest path remote ops take. The log is written first on purpose:
+   * if the process dies in between, the next startup re-ingests and self-heals.
+   */
+  function commit(inputs: OpInput[], ts = nowIso()): void {
+    if (inputs.length === 0) return;
+    const v = ctx();
+    // Allocate above anything a peer has already landed.
+    ensureIngested(v.db, v.opsDir);
+    const base = nextLamport(v);
+    const ops: Op[] = inputs.map((input, i) => ({
+      id: newId(),
+      device: v.deviceId,
+      ts,
+      lamport: base + i,
+      ...input,
+    }));
+
+    appendOps(v.opsDir, v.deviceId, ops);
+    const { pending } = ingestVault(v.db, v.opsDir);
+
+    const stuck = ops.find((op) => pending.includes(op.id));
+    if (stuck) {
+      throw new Error(
+        `Could not apply ${stuck.op} on ${stuck.entity} ${stuck.key}: a parent record is missing`,
+      );
+    }
+  }
+
+  const exists = (table: string, id: string) =>
+    db().prepare(`SELECT 1 FROM ${table} WHERE id = ?`).get(id) !== undefined;
+
+  function requireDeck(deckId: string): void {
+    if (!exists("decks", deckId)) throw new Error(`No such deck: ${deckId}`);
+  }
+
+  /** Filters a caller's id list down to rows that actually exist. */
+  function existingIds(table: string, ids: string[]): string[] {
+    const holes = ids.map(() => "?").join(",");
+    return (
+      db()
+        .prepare(`SELECT id FROM ${table} WHERE id IN (${holes})`)
+        .all(...(ids as never[])) as Row[]
+    ).map((r) => String(r.id));
+  }
 
   function deckOrderSql(order: DeckOrder) {
-    return order === "name"
-      ? "ORDER BY name ASC"
-      : "ORDER BY created_at DESC";
+    return order === "name" ? "ORDER BY name ASC" : "ORDER BY created_at DESC";
   }
 
   const cards: Repository["cards"] = {
     async listByDeck(deckId) {
       return db()
-        .prepare("SELECT * FROM cards WHERE deck_id = ? ORDER BY created_at ASC")
+        .prepare(
+          `SELECT * FROM cards WHERE deck_id = ? AND ${IN_LIVE_DECK}
+           ORDER BY created_at ASC`,
+        )
         .all(deckId)
         .map(rowToCard);
     },
 
     async listAll() {
       return db()
-        .prepare("SELECT * FROM cards ORDER BY created_at ASC")
+        .prepare(
+          `SELECT * FROM cards WHERE ${IN_LIVE_DECK} ORDER BY created_at ASC`,
+        )
         .all()
         .map(rowToCard);
     },
 
     async listDue(deckId) {
       const sql = `SELECT * FROM cards
-        WHERE suspended = 0 AND due <= ?${deckId ? " AND deck_id = ?" : ""}
+        WHERE suspended = 0 AND due <= ? AND ${IN_LIVE_DECK}
+        ${deckId ? "AND deck_id = ?" : ""}
         ORDER BY state ASC, due ASC`;
       const args = deckId ? [nowIso(), deckId] : [nowIso()];
       return db().prepare(sql).all(...args).map(rowToCard);
     },
 
     async get(id) {
-      const row = db().prepare("SELECT * FROM cards WHERE id = ?").get(id);
+      const row = db()
+        .prepare(`SELECT * FROM cards WHERE id = ? AND ${IN_LIVE_DECK}`)
+        .get(id);
       return row ? rowToCard(row) : null;
     },
 
     async countByDeck(deckId) {
       const row = db()
-        .prepare("SELECT COUNT(*) AS n FROM cards WHERE deck_id = ?")
+        .prepare(
+          `SELECT COUNT(*) AS n FROM cards WHERE deck_id = ? AND ${IN_LIVE_DECK}`,
+        )
         .get(deckId) as Row;
       return Number(row?.n ?? 0);
     },
@@ -103,8 +176,9 @@ export function createLocalRepository(): Repository {
     async findDuplicate(deckId, text, excludeId) {
       const normalized = text.replace(/^\d+[.\-\s]+\s*/, "").trim();
       if (!normalized) return null;
-
-      // ESCAPE keeps user text with % or _ matching literally.
+      // ESCAPE keeps user text with % or _ matching literally. No IN_LIVE_DECK
+      // here: callers pass a deck they are looking at, which is live by
+      // definition, so the predicate is already implied.
       const escaped = normalized.replace(/[\\%_]/g, (c) => `\\${c}`);
       const sql = `SELECT id, content FROM cards
         WHERE deck_id = ? AND content LIKE ? ESCAPE '\\'
@@ -118,84 +192,94 @@ export function createLocalRepository(): Repository {
     },
 
     async create(input) {
+      requireDeck(input.deck_id);
       const id = input.id ?? newId();
       const ts = nowIso();
-      db()
-        .prepare(
-          `INSERT INTO cards (id, deck_id, content, stability, difficulty,
-             elapsed_days, scheduled_days, reps, lapses, state, suspended, due,
-             last_review, created_at, updated_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        )
-        .run(
-          id,
-          input.deck_id,
-          input.content,
-          input.stability ?? 0,
-          input.difficulty ?? 0,
-          input.elapsed_days ?? 0,
-          input.scheduled_days ?? 0,
-          input.reps ?? 0,
-          input.lapses ?? 0,
-          input.state ?? 0,
-          fromBool(input.suspended),
-          input.due ?? ts,
-          input.last_review ?? null,
-          ts,
-          ts,
-        );
+      commit(
+        [{ entity: "card", op: "create", key: id, fields: cardFields(input, ts) }],
+        ts,
+      );
       return (await this.get(id))!;
     },
 
     async createMany(inputs) {
       if (inputs.length === 0) return;
-      const conn = db();
-      conn.exec("BEGIN");
-      try {
-        for (const input of inputs) await this.create(input);
-        conn.exec("COMMIT");
-      } catch (err) {
-        conn.exec("ROLLBACK");
-        throw err;
-      }
+      for (const input of inputs) requireDeck(input.deck_id);
+      const ts = nowIso();
+      commit(
+        inputs.map((input) => ({
+          entity: "card" as const,
+          op: "create" as const,
+          key: input.id ?? newId(),
+          fields: cardFields(input, ts),
+        })),
+        ts,
+      );
     },
 
     async update(id, fields, opts?: UpdateOptions) {
-      const { assignments, values } = setClause({ ...fields }, ["suspended"]);
-      if (!assignments) return;
+      if (typeof fields.deck_id === "string") requireDeck(fields.deck_id);
+      const row = db()
+        .prepare("SELECT updated_at FROM cards WHERE id = ?")
+        .get(id) as Row | undefined;
+      if (!row) return;
 
-      const guard = opts?.ifUnmodifiedSince ? " AND updated_at <= ?" : "";
-      const args = [...values, nowIso(), id];
-      if (opts?.ifUnmodifiedSince) args.push(opts.ifUnmodifiedSince);
+      // Stops a stale offline write from clobbering a fresher edit.
+      if (
+        opts?.ifUnmodifiedSince &&
+        String(row.updated_at) > opts.ifUnmodifiedSince
+      ) {
+        return;
+      }
 
-      db()
-        .prepare(
-          `UPDATE cards SET ${assignments}, updated_at = ? WHERE id = ?${guard}`,
-        )
-        .run(...(args as never[]));
+      const changed = defined({ ...fields });
+      if (Object.keys(changed).length === 0) return;
+
+      const ts = nowIso();
+      commit(
+        [
+          {
+            entity: "card",
+            op: "update",
+            key: id,
+            fields: { ...changed, updated_at: ts },
+          },
+        ],
+        ts,
+      );
     },
 
     async updateMany(ids, fields) {
-      if (ids.length === 0) return;
-      const { assignments, values } = setClause({ ...fields }, ["suspended"]);
-      if (!assignments) return;
+      const changed = defined({ ...fields });
+      if (ids.length === 0 || Object.keys(changed).length === 0) return;
+      if (typeof changed.deck_id === "string") requireDeck(changed.deck_id);
 
-      const holes = ids.map(() => "?").join(",");
-      db()
-        .prepare(
-          `UPDATE cards SET ${assignments}, updated_at = ? WHERE id IN (${holes})`,
-        )
-        .run(...([...values, nowIso(), ...ids] as never[]));
+      const ts = nowIso();
+      commit(
+        existingIds("cards", ids).map((id) => ({
+          entity: "card" as const,
+          op: "update" as const,
+          key: id,
+          fields: { ...changed, updated_at: ts },
+        })),
+        ts,
+      );
     },
 
     async remove(id) {
-      db().prepare("DELETE FROM cards WHERE id = ?").run(id);
+      if (!exists("cards", id)) return;
+      commit([{ entity: "card", op: "delete", key: id }]);
     },
 
     async removeMany(ids) {
       if (ids.length === 0) return;
-      const holes = ids.map(() => "?").join(",");
-      db().prepare(`DELETE FROM cards WHERE id IN (${holes})`).run(...ids);
+      commit(
+        existingIds("cards", ids).map((id) => ({
+          entity: "card" as const,
+          op: "delete" as const,
+          key: id,
+        })),
+      );
     },
   };
 
@@ -214,7 +298,10 @@ export function createLocalRepository(): Repository {
         const decks = await this.list(order);
         const countable = (
           db()
-            .prepare("SELECT deck_id, state, suspended, due FROM cards")
+            .prepare(
+              `SELECT deck_id, state, suspended, due FROM cards
+               WHERE ${IN_LIVE_DECK}`,
+            )
             .all() as Row[]
         ).map((r) => ({ ...r, suspended: toBool(r.suspended) }));
         return pinnedFirst(withDeckCounts(decks, countable as never));
@@ -228,47 +315,85 @@ export function createLocalRepository(): Repository {
       async create(input: DeckInput) {
         const id = newId();
         const ts = nowIso();
-        db()
-          .prepare(
-            `INSERT INTO decks (id, name, description, created_at, updated_at)
-             VALUES (?,?,?,?,?)`,
-          )
-          .run(id, input.name, input.description ?? null, ts, ts);
+        commit(
+          [
+            {
+              entity: "deck",
+              op: "create",
+              key: id,
+              fields: {
+                name: input.name,
+                description: input.description ?? null,
+                pinned: false,
+                created_at: ts,
+                updated_at: ts,
+              },
+            },
+          ],
+          ts,
+        );
         return (await this.get(id))!;
       },
 
       async update(id, fields) {
-        const { assignments, values } = setClause({ ...fields }, ["pinned"]);
-        if (!assignments) return;
-        db()
-          .prepare(
-            `UPDATE decks SET ${assignments}, updated_at = ? WHERE id = ?`,
-          )
-          .run(...([...values, nowIso(), id] as never[]));
+        if (!exists("decks", id)) return;
+        const changed = defined({ ...fields });
+        if (Object.keys(changed).length === 0) return;
+
+        const ts = nowIso();
+        commit(
+          [
+            {
+              entity: "deck",
+              op: "update",
+              key: id,
+              fields: { ...changed, updated_at: ts },
+            },
+          ],
+          ts,
+        );
       },
 
       async remove(id) {
-        db().prepare("DELETE FROM decks WHERE id = ?").run(id);
+        if (!exists("decks", id)) return;
+        // Cards are tombstoned explicitly rather than left to the cache's
+        // cascade, so another device's in-flight edit cannot recreate one.
+        const cardIds = (
+          db().prepare("SELECT id FROM cards WHERE deck_id = ?").all(id) as Row[]
+        ).map((r) => String(r.id));
+
+        commit([
+          ...cardIds.map((cardId) => ({
+            entity: "card" as const,
+            op: "delete" as const,
+            key: cardId,
+          })),
+          { entity: "deck", op: "delete", key: id },
+        ]);
       },
     },
 
     reviewLogs: {
       async create(input: ReviewLogInput) {
-        db()
-          .prepare(
-            `INSERT INTO review_logs
-               (id, card_id, rating, state, reviewed_at, elapsed_days, scheduled_days)
-             VALUES (?,?,?,?,?,?,?)`,
-          )
-          .run(
-            newId(),
-            input.card_id,
-            input.rating,
-            input.state,
-            nowIso(),
-            input.elapsed_days ?? null,
-            input.scheduled_days ?? null,
-          );
+        const ts = nowIso();
+        commit(
+          [
+            {
+              entity: "review_log",
+              op: "create",
+              key: newId(),
+              fields: {
+                card_id: input.card_id,
+                rating: input.rating,
+                state: input.state,
+                reviewed_at: ts,
+                elapsed_days: input.elapsed_days ?? null,
+                scheduled_days: input.scheduled_days ?? null,
+              },
+            },
+          ],
+          ts,
+        );
       },
 
       async latestForCard(cardId) {
@@ -282,7 +407,8 @@ export function createLocalRepository(): Repository {
       },
 
       async remove(id) {
-        db().prepare("DELETE FROM review_logs WHERE id = ?").run(id);
+        if (!exists("review_logs", id)) return;
+        commit([{ entity: "review_log", op: "delete", key: id }]);
       },
     },
 
@@ -296,15 +422,29 @@ export function createLocalRepository(): Repository {
 
       async update(fields) {
         // id/user_id are not user-writable columns here.
-        const { user_id: _u, ...rest } = fields as Record<string, unknown>;
+        const {
+          user_id: _u,
+          id: _i,
+          ...rest
+        } = fields as Record<string, unknown>;
         void _u;
-        const { assignments, values } = setClause(rest, ["vacation_mode"]);
-        if (!assignments) return;
-        db()
-          .prepare(
-            `UPDATE user_settings SET ${assignments}, updated_at = ? WHERE id = 1`,
-          )
-          .run(...([...values, nowIso()] as never[]));
+        void _i;
+
+        const changed = defined(rest);
+        if (Object.keys(changed).length === 0) return;
+
+        const ts = nowIso();
+        commit(
+          [
+            {
+              entity: "settings",
+              op: "update",
+              key: SETTINGS_KEY,
+              fields: { ...changed, updated_at: ts },
+            },
+          ],
+          ts,
+        );
       },
     },
 
@@ -318,19 +458,31 @@ export function createLocalRepository(): Repository {
       async create(input: TemplateInput) {
         const id = newId();
         const ts = nowIso();
-        db()
-          .prepare(
-            `INSERT INTO card_templates (id, name, content, icon, created_at, updated_at)
-             VALUES (?,?,?,?,?,?)`,
-          )
-          .run(id, input.name, input.content, input.icon ?? "file", ts, ts);
+        commit(
+          [
+            {
+              entity: "card_template",
+              op: "create",
+              key: id,
+              fields: {
+                name: input.name,
+                content: input.content,
+                icon: input.icon ?? "file",
+                created_at: ts,
+                updated_at: ts,
+              },
+            },
+          ],
+          ts,
+        );
         return db()
           .prepare("SELECT * FROM card_templates WHERE id = ?")
           .get(id) as unknown as CardTemplate;
       },
 
       async remove(id) {
-        db().prepare("DELETE FROM card_templates WHERE id = ?").run(id);
+        if (!exists("card_templates", id)) return;
+        commit([{ entity: "card_template", op: "delete", key: id }]);
       },
     },
 
@@ -356,51 +508,125 @@ export function createLocalRepository(): Repository {
           .prepare("SELECT vacation_started_at FROM user_settings WHERE id = 1")
           .get() as Row;
 
-        conn.exec("BEGIN");
-        try {
-          const startedAt = row?.vacation_started_at as string | null;
-          if (startedAt) {
-            const shiftMs = Date.now() - new Date(startedAt).getTime();
-            for (const c of conn
-              .prepare("SELECT id, due FROM cards WHERE suspended = 0")
-              .all() as Row[]) {
-              const due = new Date(
-                new Date(String(c.due)).getTime() + shiftMs,
-              ).toISOString();
-              conn
-                .prepare("UPDATE cards SET due = ? WHERE id = ?")
-                .run(due, c.id as string);
-            }
-          }
-          conn
+        const ts = nowIso();
+        const ops: OpInput[] = [];
+        const startedAt = row?.vacation_started_at as string | null;
+
+        if (startedAt) {
+          const shiftMs = Date.now() - new Date(startedAt).getTime();
+          // Orphans are excluded, like every other read. A card whose deck was
+          // deleted can never return to it, since deck tombstones are absolute,
+          // so shifting it would write an op for a row nothing can observe. A
+          // card whose deck merely has not synced yet is the same race as a
+          // card that arrives a second after the vacation ends: it misses the
+          // shift either way.
+          for (const c of conn
             .prepare(
-              `UPDATE user_settings
-                 SET vacation_mode = 0, vacation_started_at = NULL, updated_at = ?
-               WHERE id = 1`,
+              `SELECT id, due FROM cards WHERE suspended = 0 AND ${IN_LIVE_DECK}`,
             )
-            .run(nowIso());
-          conn.exec("COMMIT");
-        } catch (err) {
-          conn.exec("ROLLBACK");
-          throw err;
+            .all() as Row[]) {
+            ops.push({
+              entity: "card",
+              op: "update",
+              key: String(c.id),
+              fields: {
+                due: new Date(
+                  new Date(String(c.due)).getTime() + shiftMs,
+                ).toISOString(),
+                updated_at: ts,
+              },
+            });
+          }
         }
+
+        ops.push({
+          entity: "settings",
+          op: "update",
+          key: SETTINGS_KEY,
+          fields: {
+            vacation_mode: false,
+            vacation_started_at: null,
+            updated_at: ts,
+          },
+        });
+
+        commit(ops, ts);
       },
 
       async deleteAllData() {
         const conn = db();
-        conn.exec(`
-          DELETE FROM review_logs;
-          DELETE FROM cards;
-          DELETE FROM decks;
-          DELETE FROM card_templates;
-          DELETE FROM user_settings;
-        `);
-        conn.exec("INSERT OR IGNORE INTO user_settings (id) VALUES (1)");
-        rmSync(blobsDir(), { recursive: true, force: true });
-        mkdirSync(blobsDir(), { recursive: true });
+        const ids = (table: string) =>
+          (conn.prepare(`SELECT id FROM ${table}`).all() as Row[]).map((r) =>
+            String(r.id),
+          );
+
+        const ts = nowIso();
+        const ops: OpInput[] = [
+          // Unfiltered on purpose, unlike every other path: "delete everything"
+          // must reach orphaned cards too, or they would survive a wipe and
+          // reappear if their deck ever did.
+          // Review logs follow their cards through the cache's cascade.
+          ...ids("cards").map((id) => ({
+            entity: "card" as const,
+            op: "delete" as const,
+            key: id,
+          })),
+          ...ids("decks").map((id) => ({
+            entity: "deck" as const,
+            op: "delete" as const,
+            key: id,
+          })),
+          ...ids("card_templates").map((id) => ({
+            entity: "card_template" as const,
+            op: "delete" as const,
+            key: id,
+          })),
+          // Settings is a singleton row, so it is reset rather than tombstoned.
+          {
+            entity: "settings",
+            op: "update",
+            key: SETTINGS_KEY,
+            fields: { ...settingsDefaults(), updated_at: ts },
+          },
+        ];
+
+        commit(ops, ts);
+
+        const blobs = ctx().blobsDir;
+        rmSync(blobs, { recursive: true, force: true });
+        mkdirSync(blobs, { recursive: true });
       },
     },
   };
+}
+
+function cardFields(
+  input: { deck_id: string; content: string } & Partial<Card>,
+  ts: string,
+): Record<string, unknown> {
+  return {
+    deck_id: input.deck_id,
+    content: input.content,
+    stability: input.stability ?? 0,
+    difficulty: input.difficulty ?? 0,
+    elapsed_days: input.elapsed_days ?? 0,
+    scheduled_days: input.scheduled_days ?? 0,
+    reps: input.reps ?? 0,
+    lapses: input.lapses ?? 0,
+    state: input.state ?? 0,
+    suspended: input.suspended ?? false,
+    due: input.due ?? ts,
+    last_review: input.last_review ?? null,
+    created_at: ts,
+    updated_at: ts,
+  };
+}
+
+function settingsDefaults(): Record<string, unknown> {
+  const { created_at: _c, updated_at: _u, ...rest } = DEFAULT_SETTINGS;
+  void _c;
+  void _u;
+  return rest as Record<string, unknown>;
 }
 
 // ── Blob storage (content-addressed) ──────────────────────────────────
