@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import {
   cleanup,
+  countOps,
   deliverDevice,
   makeDevice,
   makeRoot,
@@ -215,6 +216,64 @@ describe("two devices", () => {
     laptop = rebuildCache(laptop);
     expect(snapshot(laptop)).toEqual(before);
     expect(snapshot(laptop).cards).toHaveLength(1);
+  });
+
+  it("does not shift, or write ops for, a card whose deck is gone", async () => {
+    const keep = await laptop.repo.decks.create({ name: "Keep" });
+    const doomed = await laptop.repo.decks.create({ name: "Doomed" });
+    const visible = await laptop.repo.cards.create({
+      deck_id: keep.id,
+      content: "visible",
+      due: "2026-09-01T00:00:00.000Z",
+    });
+    const orphan = await laptop.repo.cards.create({
+      deck_id: keep.id,
+      content: "orphaned",
+      due: "2026-09-01T00:00:00.000Z",
+    });
+    syncBoth(laptop, phone);
+
+    // The only way to orphan a card rather than delete it: the phone deletes a
+    // deck it sees as empty while the laptop concurrently moves a card in.
+    await phone.repo.decks.remove(doomed.id);
+    await sleep(5);
+    await laptop.repo.cards.updateMany([orphan.id], { deck_id: doomed.id });
+    syncBoth(laptop, phone);
+
+    expect(await laptop.repo.cards.get(orphan.id)).toBeNull();
+
+    const orphanDueBefore = (
+      laptop.vault.db.prepare("SELECT due FROM cards WHERE id = ?").get(orphan.id) as {
+        due: string;
+      }
+    ).due;
+
+    await laptop.repo.settings.update({
+      vacation_mode: true,
+      vacation_started_at: new Date(Date.now() - 3 * 86_400_000).toISOString(),
+    });
+
+    const opsBefore = countOps(laptop);
+    await laptop.repo.maintenance.endVacationMode();
+
+    // The visible card is shifted by the vacation length.
+    const shifted =
+      new Date((await laptop.repo.cards.get(visible.id))!.due).getTime() -
+      new Date("2026-09-01T00:00:00.000Z").getTime();
+    expect(shifted).toBeGreaterThan(2.9 * 86_400_000);
+
+    // The orphan is left alone, and cost no ops: it is invisible to the user
+    // and its deck is tombstoned, so it can never come back to be studied.
+    expect(
+      (
+        laptop.vault.db.prepare("SELECT due FROM cards WHERE id = ?").get(orphan.id) as {
+          due: string;
+        }
+      ).due,
+    ).toBe(orphanDueBefore);
+    // endVacationMode wrote one op for the visible card and one to clear the
+    // vacation flags. Nothing for the orphan.
+    expect(countOps(laptop) - opsBefore).toBe(2);
   });
 
   it("converges on the same state regardless of which device's log arrives first", async () => {

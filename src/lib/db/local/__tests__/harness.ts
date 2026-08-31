@@ -1,4 +1,11 @@
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Repository } from "@/lib/db/repository";
@@ -118,4 +125,16 @@ export function rebuildCache(device: Device): Device {
     cacheDir: path.dirname(device.vault.cachePath),
   });
   return { name: device.name, vault, repo: createLocalRepository(vault) };
+}
+
+/** How many ops this device has appended to its own log. */
+export function countOps(device: Device): number {
+  const dir = path.join(device.vault.opsDir, device.vault.deviceId);
+  let total = 0;
+  for (const name of readdirSync(dir)) {
+    total += readFileSync(path.join(dir, name), "utf8")
+      .split("\n")
+      .filter((l) => l.trim()).length;
+  }
+  return total;
 }

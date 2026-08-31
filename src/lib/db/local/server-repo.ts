@@ -176,8 +176,9 @@ export function createLocalRepository(vault?: VaultContext): Repository {
     async findDuplicate(deckId, text, excludeId) {
       const normalized = text.replace(/^\d+[.\-\s]+\s*/, "").trim();
       if (!normalized) return null;
-
-      // ESCAPE keeps user text with % or _ matching literally.
+      // ESCAPE keeps user text with % or _ matching literally. No IN_LIVE_DECK
+      // here: callers pass a deck they are looking at, which is live by
+      // definition, so the predicate is already implied.
       const escaped = normalized.replace(/[\\%_]/g, (c) => `\\${c}`);
       const sql = `SELECT id, content FROM cards
         WHERE deck_id = ? AND content LIKE ? ESCAPE '\\'
@@ -513,8 +514,16 @@ export function createLocalRepository(vault?: VaultContext): Repository {
 
         if (startedAt) {
           const shiftMs = Date.now() - new Date(startedAt).getTime();
+          // Orphans are excluded, like every other read. A card whose deck was
+          // deleted can never return to it, since deck tombstones are absolute,
+          // so shifting it would write an op for a row nothing can observe. A
+          // card whose deck merely has not synced yet is the same race as a
+          // card that arrives a second after the vacation ends: it misses the
+          // shift either way.
           for (const c of conn
-            .prepare("SELECT id, due FROM cards WHERE suspended = 0")
+            .prepare(
+              `SELECT id, due FROM cards WHERE suspended = 0 AND ${IN_LIVE_DECK}`,
+            )
             .all() as Row[]) {
             ops.push({
               entity: "card",
@@ -553,6 +562,9 @@ export function createLocalRepository(vault?: VaultContext): Repository {
 
         const ts = nowIso();
         const ops: OpInput[] = [
+          // Unfiltered on purpose, unlike every other path: "delete everything"
+          // must reach orphaned cards too, or they would survive a wipe and
+          // reappear if their deck ever did.
           // Review logs follow their cards through the cache's cascade.
           ...ids("cards").map((id) => ({
             entity: "card" as const,
